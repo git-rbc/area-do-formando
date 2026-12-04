@@ -1,19 +1,45 @@
 // Service worker da Área do Formando.
 //
 // Faz duas coisas, sem inventar cache esperto:
-//  1. guarda a casca do site (página, estilo, fonte, logo) para abrir mesmo sem
-//     internet — quem instalou na tela de início não vê tela de erro do navegador;
+//  1. guarda a casca do site (a página, com estilo e script costurados dentro
+//     dela pelo build, mais a fonte e a logo) para abrir mesmo sem internet —
+//     quem instalou na tela de início não vê tela de erro do navegador;
 //  2. mostra a notificação (push) que o CRM manda quando a equipe responde um
 //     pedido (12/11/2026, mig 1247) — o toque abre o pedido.
 //
 // Regra: dado do formando NUNCA entra em cache. Só a casca. Todo pedido a
 // /area-formando/ vai direto para a rede.
 
-const VERSAO = 'formando-v3';
-const CASCA = ['./', './index.html', './estilo.css', './app.js', './logo-formaturas.png', './Daniel.ttf', './manifest.webmanifest'];
+const VERSAO = 'formando-v4';
+
+// ━━ SÓ O QUE O BUILD REALMENTE PUBLICA (17/11/2026) ━━
+//
+// Esta lista pedia `./estilo.css` e `./app.js`, e os dois NÃO EXISTEM no site
+// publicado: o `publicar/montar.mjs` lê os dois e os costura dentro do
+// index.html, como `<style>` e `<script>`. Em produção os dois davam 404.
+//
+// Isso não falhava só naquelas duas linhas — matava o pré-cache INTEIRO, e em
+// silêncio: `cache.addAll` é tudo ou nada (uma URL que falha rejeita a promessa
+// toda) e o `.catch(() => null)` engolia o erro. O service worker instalava
+// dizendo que estava tudo bem, com o cache vazio.
+//
+// Na prática o site continuava abrindo offline, porque o `fetch` abaixo guarda
+// cada resposta que chega — mas só DEPOIS de uma visita com internet. Quem
+// instalou na tela de início e abriu a primeira vez sem sinal via a tela de
+// erro do navegador, que é exatamente o que este arquivo existe para evitar.
+const CASCA = ['./', './index.html', './logo-formaturas.png', './Daniel.ttf', './manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(CASCA).catch(() => null)).then(() => self.skipWaiting()));
+  // UM A UM, e não `addAll`: se amanhã o build deixar de publicar algum destes
+  // arquivos, perde-se aquele item e não o cache inteiro. O erro de cada um é
+  // engolido de propósito — a instalação do service worker não pode falhar por
+  // causa de uma logo.
+  e.waitUntil(
+    caches
+      .open(VERSAO)
+      .then((c) => Promise.all(CASCA.map((url) => c.add(url).catch(() => null))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (e) => {

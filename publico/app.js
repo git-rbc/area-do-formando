@@ -822,7 +822,7 @@ function abaInicio() {
   moldura(`
     ${faixaAdesaoCancelada()}
     ${painelAtencao()}
-    <div id="para-assinar"></div>
+    <div id="aviso-assinar"></div>
 
     <div class="frase">
       <div class="simbolo">
@@ -869,31 +869,73 @@ function abaInicio() {
 }
 
 /**
- * "PARA ASSINAR" (D3, 16/11/2026). Tudo o que falta assinar num lugar só, no
- * topo do início: o aditivo dos convites extras e o aditivo de cancelamento,
- * cada um com o botão que abre o documento. Vem depois do resto da tela,
- * porque o link do cancelamento é buscado no DocuSeal; se a busca falhar, o
- * bloco simplesmente não aparece.
+ * "PARA ASSINAR" (D3, 16/11/2026 — mudou de lugar em 17/11/2026).
+ *
+ * Tudo o que falta assinar: o aditivo dos convites extras e o aditivo de
+ * cancelamento, cada um com o botão que abre o documento.
+ *
+ * ━━ POR QUE SÃO DUAS TELAS (decisão do Dani, 17/11/2026) ━━
+ *
+ * Até aqui a lista inteira, com os botões, ficava no topo do Início. Mas o
+ * Início é a tela de chegada, e o lugar onde o formando procura documento é
+ * "Contrato e convites" — é lá que ele já vê o termo e os aditivos. Então:
+ *
+ *   · no INÍCIO fica só o AVISO de que há algo pendente, que leva para a aba;
+ *   · na aba CONTRATO E CONVITES fica a LISTA com os botões de assinar.
+ *
+ * As duas saem da MESMA função e da mesma busca, e cada tela pega só a sua
+ * metade: numa visita existe `#aviso-assinar` (Início) ou `#para-assinar`
+ * (Contrato e convites), nunca os dois. A busca é refeita a cada visita de
+ * propósito, e não guardada: a pessoa assina numa aba do DocuSeal e volta para
+ * cá, e uma lista guardada continuaria cobrando um documento já assinado.
+ * Custa pouco porque isto roda DEPOIS da tela — se falhar, nada aparece, nem o
+ * aviso nem a lista, e o resto do portal segue de pé.
  */
 async function carregarParaAssinar() {
-  const lugar = app.querySelector('#para-assinar');
-  if (!lugar) return;
+  const aviso = app.querySelector('#aviso-assinar');
+  const lista = app.querySelector('#para-assinar');
+  if (!aviso && !lista) return;
+
   let docs = [];
   try { docs = (await chamar('/para-assinar')) || []; } catch { return; }
-  if (!Array.isArray(docs) || !docs.length || !app.contains(lugar)) return;
-  lugar.innerHTML = `
-    <div class="cartao para-assinar">
-      <div class="kicker">Para assinar</div>
-      <p style="margin:4px 0 10px;color:var(--texto-suave)">${docs.length === 1 ? 'Falta 1 documento' : `Faltam ${docs.length} documentos`} com a sua assinatura.</p>
-      ${docs.map((d) => `
-        <div class="para-assinar-item">
-          <div>
-            <b>${escapar(d.titulo)}</b>
-            <span class="convite-sub">${escapar(d.descricao || '')}${d.desde ? ` · desde ${dataCurta(String(d.desde).slice(0, 10))}` : ''}</span>
-          </div>
-          <a class="botao" href="${escapar(d.url)}" target="_blank" rel="noopener">Assinar</a>
-        </div>`).join('')}
-    </div>`;
+  if (!Array.isArray(docs) || !docs.length) return;
+
+  const quantos = docs.length === 1 ? 'Falta 1 documento' : `Faltam ${docs.length} documentos`;
+
+  // O aviso do Início: uma linha só, no mesmo formato dos outros avisos, que
+  // leva para a aba onde se assina. Não repete os títulos dos documentos —
+  // quem precisa deles abre a aba.
+  if (aviso && app.contains(aviso)) {
+    aviso.innerHTML = `
+      <div class="atencao">
+        <div class="atencao-topo"><span class="kicker traco">Para assinar</span></div>
+        <button class="atencao-item urgente" data-ir="contrato">
+          <span class="selo">${ICONES.zap}</span>
+          <span class="texto">
+            <strong>${quantos} com a sua assinatura</strong>
+            <span>Abrir Contrato e convites para assinar</span>
+          </span>
+          <span class="seta">›</span>
+        </button>
+      </div>`;
+    aviso.querySelector('[data-ir]')?.addEventListener('click', () => irPara('contrato'));
+  }
+
+  if (lista && app.contains(lista)) {
+    lista.innerHTML = `
+      <div class="cartao para-assinar">
+        <div class="kicker">Para assinar</div>
+        <p style="margin:4px 0 10px;color:var(--texto-suave)">${quantos} com a sua assinatura.</p>
+        ${docs.map((d) => `
+          <div class="para-assinar-item">
+            <div>
+              <b>${escapar(d.titulo)}</b>
+              <span class="convite-sub">${escapar(d.descricao || '')}${d.desde ? ` · desde ${dataCurta(String(d.desde).slice(0, 10))}` : ''}</span>
+            </div>
+            <a class="botao" href="${escapar(d.url)}" target="_blank" rel="noopener">Assinar</a>
+          </div>`).join('')}
+      </div>`;
+  }
 }
 
 // ---------- aba: financeiro --------------------------------------------------
@@ -4057,6 +4099,15 @@ function abaContrato() {
       documento vê a linha apagada com o motivo escrito, e o toque repete o
       motivo em vez de tentar baixar.
     */''}
+    ${/*
+      O QUE FALTA ASSINAR VEM ANTES DOS DOCUMENTOS (D3, Dani 17/11/2026).
+
+      Esta é a tela dos documentos do formando, e é aqui que ele procura o que
+      assinar — o aviso do Início só aponta para cá. Fica acima de "Meus
+      documentos" porque pendência vem antes de arquivo guardado.
+    */''}
+    <div id="para-assinar"></div>
+
     <div class="secao-titulo">Meus documentos</div>
     <div class="lista">
       ${itemDocumento({
@@ -4134,6 +4185,11 @@ function abaContrato() {
   }));
   app.querySelector('#pedir')?.addEventListener('click', telaConvites);
   app.querySelector('#nomear')?.addEventListener('click', telaNomearConvidados);
+  // A lista do que falta assinar (D3, 17/11/2026). É a MESMA função do Início:
+  // lá ela acha `#aviso-assinar` e escreve o aviso; aqui acha `#para-assinar` e
+  // escreve a lista com os botões de assinar. Sem esta chamada o lugar fica
+  // vazio e o aviso do Início aponta para uma aba que não mostra nada.
+  carregarParaAssinar();
 }
 
 /**
