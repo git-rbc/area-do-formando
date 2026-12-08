@@ -534,9 +534,32 @@ const CLAUSULAS = {
   '17.3': 'Toda reprogramação da forma de pagamento acordada gera uma taxa de alteração fixa no valor de R$ 75,00 (setenta e cinco reais).',
 };
 
+// As regras do contrato DESTE formando (30/11/2026): o termo novo ou um antigo do ZapSign.
+const contratoDoFormando = () => estado.config?.contrato || {};
+const multaAtrasoPct = () => Number(contratoDoFormando().multaAtrasoPct || 0);
+const taxaReprogramacao = () => Number(contratoDoFormando().taxaReprogramacao ?? 75);
+const textoEncargosAtraso = () =>
+  multaAtrasoPct() ? `multa de ${String(multaAtrasoPct()).replace('.', ',')}% e juros de 1% ao mês` : 'juros de 1% ao mês';
+// O termo do formando tem essa regra? Termo novo: tem tudo. Termo antigo: `null` no mapa = não tem,
+// e aí a tela não pode AFIRMAR a regra (ex.: suspensão por atraso, que o termo A não prevê).
+const temNoContrato = (numero) => {
+  const m = contratoDoFormando().clausulas;
+  return !m || !Object.prototype.hasOwnProperty.call(m, numero) || !!m[numero];
+};
+
 // Citação com o "?" ao lado. O balão abre no hover e também no foco pelo
 // teclado; no celular, o toque no "?" resolve.
 function clausula(numero, prefixo = 'cláusula ') {
+  // 30/11/2026 (regra da Dani: sempre o contrato do cliente): quem assinou um termo antigo
+  // do ZapSign recebe do CRM as cláusulas DELE. `null` = o termo dele não tem essa regra,
+  // e aí não se cita nada.
+  const doTermo = estado.config?.contrato?.clausulas;
+  if (doTermo && Object.prototype.hasOwnProperty.call(doTermo, numero)) {
+    const c = doTermo[numero];
+    if (!c) return '';
+    const rotulo = /^cl[áa]usula/i.test(c.numero) ? c.numero : `${prefixo}${c.numero}`;
+    return `<span class="cita">(${escapar(rotulo)})<button class="ajuda" type="button" aria-label="Ver a ${escapar(rotulo)}">?</button><span class="balao" role="tooltip"><b>${escapar(rotulo.charAt(0).toUpperCase() + rotulo.slice(1))}</b>${escapar(c.texto)}</span></span>`;
+  }
   const texto = CLAUSULAS[numero];
   if (!texto) return `<small>(cláusula ${escapar(numero)})</small>`;
   return `<span class="cita">(${escapar(prefixo)}${escapar(numero)})<button class="ajuda" type="button" aria-label="Ver a cláusula ${escapar(numero)}">?</button><span class="balao" role="tooltip"><b>Cláusula ${escapar(numero)}</b>${escapar(texto)}</span></span>`;
@@ -822,7 +845,7 @@ function abaInicio() {
   moldura(`
     ${faixaAdesaoCancelada()}
     ${painelAtencao()}
-    <div id="para-assinar"></div>
+    <div id="aviso-assinar"></div>
 
     <div class="frase">
       <div class="simbolo">
@@ -869,31 +892,73 @@ function abaInicio() {
 }
 
 /**
- * "PARA ASSINAR" (D3, 16/11/2026). Tudo o que falta assinar num lugar só, no
- * topo do início: o aditivo dos convites extras e o aditivo de cancelamento,
- * cada um com o botão que abre o documento. Vem depois do resto da tela,
- * porque o link do cancelamento é buscado no DocuSeal; se a busca falhar, o
- * bloco simplesmente não aparece.
+ * "PARA ASSINAR" (D3, 16/11/2026 — mudou de lugar em 17/11/2026).
+ *
+ * Tudo o que falta assinar: o aditivo dos convites extras e o aditivo de
+ * cancelamento, cada um com o botão que abre o documento.
+ *
+ * ━━ POR QUE SÃO DUAS TELAS (decisão do Dani, 17/11/2026) ━━
+ *
+ * Até aqui a lista inteira, com os botões, ficava no topo do Início. Mas o
+ * Início é a tela de chegada, e o lugar onde o formando procura documento é
+ * "Contrato e convites" — é lá que ele já vê o termo e os aditivos. Então:
+ *
+ *   · no INÍCIO fica só o AVISO de que há algo pendente, que leva para a aba;
+ *   · na aba CONTRATO E CONVITES fica a LISTA com os botões de assinar.
+ *
+ * As duas saem da MESMA função e da mesma busca, e cada tela pega só a sua
+ * metade: numa visita existe `#aviso-assinar` (Início) ou `#para-assinar`
+ * (Contrato e convites), nunca os dois. A busca é refeita a cada visita de
+ * propósito, e não guardada: a pessoa assina numa aba do DocuSeal e volta para
+ * cá, e uma lista guardada continuaria cobrando um documento já assinado.
+ * Custa pouco porque isto roda DEPOIS da tela — se falhar, nada aparece, nem o
+ * aviso nem a lista, e o resto do portal segue de pé.
  */
 async function carregarParaAssinar() {
-  const lugar = app.querySelector('#para-assinar');
-  if (!lugar) return;
+  const aviso = app.querySelector('#aviso-assinar');
+  const lista = app.querySelector('#para-assinar');
+  if (!aviso && !lista) return;
+
   let docs = [];
   try { docs = (await chamar('/para-assinar')) || []; } catch { return; }
-  if (!Array.isArray(docs) || !docs.length || !app.contains(lugar)) return;
-  lugar.innerHTML = `
-    <div class="cartao para-assinar">
-      <div class="kicker">Para assinar</div>
-      <p style="margin:4px 0 10px;color:var(--texto-suave)">${docs.length === 1 ? 'Falta 1 documento' : `Faltam ${docs.length} documentos`} com a sua assinatura.</p>
-      ${docs.map((d) => `
-        <div class="para-assinar-item">
-          <div>
-            <b>${escapar(d.titulo)}</b>
-            <span class="convite-sub">${escapar(d.descricao || '')}${d.desde ? ` · desde ${dataCurta(String(d.desde).slice(0, 10))}` : ''}</span>
-          </div>
-          <a class="botao" href="${escapar(d.url)}" target="_blank" rel="noopener">Assinar</a>
-        </div>`).join('')}
-    </div>`;
+  if (!Array.isArray(docs) || !docs.length) return;
+
+  const quantos = docs.length === 1 ? 'Falta 1 documento' : `Faltam ${docs.length} documentos`;
+
+  // O aviso do Início: uma linha só, no mesmo formato dos outros avisos, que
+  // leva para a aba onde se assina. Não repete os títulos dos documentos —
+  // quem precisa deles abre a aba.
+  if (aviso && app.contains(aviso)) {
+    aviso.innerHTML = `
+      <div class="atencao">
+        <div class="atencao-topo"><span class="kicker traco">Para assinar</span></div>
+        <button class="atencao-item urgente" data-ir="contrato">
+          <span class="selo">${ICONES.zap}</span>
+          <span class="texto">
+            <strong>${quantos} com a sua assinatura</strong>
+            <span>Abrir Contrato e convites para assinar</span>
+          </span>
+          <span class="seta">›</span>
+        </button>
+      </div>`;
+    aviso.querySelector('[data-ir]')?.addEventListener('click', () => irPara('contrato'));
+  }
+
+  if (lista && app.contains(lista)) {
+    lista.innerHTML = `
+      <div class="cartao para-assinar">
+        <div class="kicker">Para assinar</div>
+        <p style="margin:4px 0 10px;color:var(--texto-suave)">${quantos} com a sua assinatura.</p>
+        ${docs.map((d) => `
+          <div class="para-assinar-item">
+            <div>
+              <b>${escapar(d.titulo)}</b>
+              <span class="convite-sub">${escapar(d.descricao || '')}${d.desde ? ` · desde ${dataCurta(String(d.desde).slice(0, 10))}` : ''}</span>
+            </div>
+            <a class="botao" href="${escapar(d.url)}" target="_blank" rel="noopener">Assinar</a>
+          </div>`).join('')}
+      </div>`;
+  }
 }
 
 // ---------- aba: financeiro --------------------------------------------------
@@ -977,8 +1042,8 @@ function abaFinanceiro() {
       <div class="faixa alerta">
         <div>
           <b>${atrasadas.length === 1 ? 'Uma parcela vencida' : `${atrasadas.length} parcelas vencidas`}${diasMaisAntiga >= 30 ? ` — a mais antiga há ${diasMaisAntiga} dias` : ''}.</b>
-          Enquanto houver parcela em aberto, a participação nos eventos, ensaios e a retirada de
-          convites ficam suspensas ${clausula("8.1")}.
+          ${temNoContrato('8.1') ? `Enquanto houver parcela em aberto, a participação nos eventos, ensaios e a retirada de
+          convites ficam suspensas ${clausula("8.1")}.` : ''}
           ${diasMaisAntiga >= 60 ? ` Acima de ${diasInadimplenciaRescisao} dias o contrato pode ser rescindido ${clausula("17.1", "")}.` : ''}
           <b>Já pagou?</b> Anexe o comprovante na parcela que a equipe confere.
         </div>
@@ -1282,13 +1347,14 @@ function corpoDoAno(doAno) {
 function composicaoAtraso(e, rotuloTotal, taxa = 0) {
   return `
     <div class="dado"><span>Valor da parcela</span><b>${brl(e.valorParcela)}</b></div>
+    ${e.multa > 0 ? `<div class="dado"><span>Multa por atraso <small>(${String(e.multaPct).replace('.', ',')}%)</small></span><b>+ ${brl(e.multa)}</b></div>` : ''}
     <div class="dado"><span>Juros de mora <small>(1% ao mês, ${e.diasAtraso} dia${e.diasAtraso === 1 ? '' : 's'})</small></span><b>+ ${brl(e.juros)}</b></div>
     ${taxa ? `<div class="dado"><span>${rotuloTotal}</span><b>${brl(e.total)}</b></div>
     <div class="dado"><span>Taxa administrativa de gestão de conta</span><b>+ ${brl(taxa)}</b></div>
     <div class="dado"><span>Total do boleto</span><b class="destaque-valor">${brl(arredondar(e.total + taxa))}</b></div>`
       : `<div class="dado"><span>${rotuloTotal}</span><b class="destaque-valor">${brl(e.total)}</b></div>`}
     <p class="rodape-nota" style="margin-top:8px">O valor da parcela é fixo. Depois do vencimento
-    entram juros de mora de 1% ao mês, calculados por dia de atraso ${clausula("4.3")}.</p>`;
+    entram ${e.multa > 0 ? `multa de ${String(e.multaPct).replace('.', ',')}% e ` : ''}juros de mora de 1% ao mês, calculados por dia de atraso${e.multa > 0 ? ', a mesma regra que o banco aplica no boleto' : ` ${clausula("4.3")}`}.</p>`;
 }
 
 // \`individual\`: a pessoa já disse que quer pagar esta parcela sozinha, mesmo ela
@@ -1345,7 +1411,21 @@ async function abrirBoleto(id, { individual = false } = {}) {
 
   // o que dá para fazer com ela
   let acoes = '';
-  if (b.status === 'em_analise') {
+  // D15e (03/12/2026): a multa do cancelamento combinada por Pix ou cartão se paga aqui mesmo.
+  const linkDoCartao = b.urlPagamento || b.url;
+  if (b.pagarCom && (b.status === 'em_aberto' || atraso)) {
+    acoes = b.pagarCom === 'pix'
+      ? `
+      <div class="faixa info" style="margin-top:14px"><div>O acordo do seu cancelamento foi combinado <b>por Pix, à vista</b>.
+      Gere o código e pague pelo aplicativo do seu banco. A baixa é automática.</div></div>
+      <div id="pix-acordo"></div>
+      <div class="acoes"><button class="botao" id="pagar-pix">Pagar com Pix</button></div>`
+      : linkDoCartao ? `
+      <div class="faixa info" style="margin-top:14px"><div>O acordo do seu cancelamento foi combinado <b>no cartão de crédito</b>.
+      O pagamento abre em outra aba, já com as parcelas combinadas. A baixa é automática.</div></div>
+      <div class="acoes"><a class="botao" href="${escapar(linkDoCartao)}" target="_blank" rel="noopener noreferrer">Pagar no cartão</a></div>`
+      : '<div class="faixa alerta" style="margin-top:14px"><div>O link do cartão ainda não está disponível. Fale com a equipe.</div></div>';
+  } else if (b.status === 'em_analise') {
     const c = (b.comprovantes || []).find((x) => x.status === 'em_analise');
     acoes = `
       <div class="faixa ouro" style="margin-top:16px">
@@ -1481,6 +1561,30 @@ async function abrirBoleto(id, { individual = false } = {}) {
     el.querySelector('#ver-contestacao')?.addEventListener('click', telaMeusPedidos);
     el.querySelector('#enviar-comprovante')?.addEventListener('click', () => formularioComprovante(id, b));
     el.querySelector('#copiar')?.addEventListener('click', () => copiar(b.linhaDigitavel));
+    // D15e: Pix do acordo de cancelamento — o código nasce na hora, pelo módulo do Sicredi.
+    el.querySelector('#pagar-pix')?.addEventListener('click', async (ev) => {
+      const botao = ev.currentTarget;
+      const caixa = el.querySelector('#pix-acordo');
+      botao.disabled = true;
+      botao.textContent = 'Gerando o código…';
+      try {
+        const pix = await chamar(`/financeiro/${b.id}/pix`, { method: 'POST', body: '{}' });
+        caixa.innerHTML = pix.copiaECola ? `
+          <div class="campo" style="margin-top:12px">
+            <label for="pix-acordo-cc">Pix copia e cola · ${brl(pix.valor)}</label>
+            <textarea id="pix-acordo-cc" rows="4" readonly>${escapar(pix.copiaECola)}</textarea>
+          </div>
+          <p class="rodape-nota">O código vale por pouco tempo. Se vencer, toque de novo em "Pagar com Pix".</p>`
+          : '<p class="erro">O código do Pix não veio. Tente de novo em instantes.</p>';
+        botao.textContent = 'Copiar o código';
+        botao.disabled = false;
+        botao.onclick = () => { if (pix.copiaECola) copiar(pix.copiaECola); };
+        botao.id = 'copiar-pix-acordo';
+      } catch (e) {
+        caixa.innerHTML = `<p class="erro">${escapar(e.message || 'Não foi possível gerar o Pix agora.')}</p>`;
+        botao.textContent = 'Tente de novo: feche e abra a cobrança';
+      }
+    }, { once: true });
     el.querySelector('#pdf')?.addEventListener('click', () => abrirPdf(id, b));
     el.querySelector('#compartilhar')?.addEventListener('click', () => compartilharBoleto(id, b));
     el.querySelector('#ir-antecipar')?.addEventListener('click', simulacaoAntecipacao);
@@ -1968,6 +2072,16 @@ const MOTIVOS_DE_AJUDA = [
     titulo: 'Trocar de turma ou de curso', desc: 'Mudei de turma, de curso ou de semestre',
     campos: [{ id: 'destino', tipo: 'curto', rotulo: 'Para qual turma ou curso', obrigatorio: true }],
     anexo: 'opcional', anexoDica: 'Se tiver, anexe o comprovante de matrícula.', texto: 'obrigatorio',
+  },
+  {
+    // 02/12/2026: troca de pacote (só para cima). Pacote diferente é outra turma, porque as
+    // festas mudam — a equipe responde com a turma, a data do baile e a parcela nova.
+    id: 'troca_pacote', tema: 'contrato', tipo: 'troca_pacote',
+    titulo: 'Mudar de pacote', desc: 'Ir para um pacote com mais benefícios',
+    campos: [
+      { id: 'pacote', tipo: 'chips', rotulo: 'Para qual pacote', opcoes: ['Masterclass', 'Diamond', 'Quero conhecer as opções'], obrigatorio: true },
+    ],
+    anexo: false, texto: 'opcional', textoRotulo: 'Quer contar algo para a equipe?',
   },
 
   // ===== meus dados =====
@@ -2611,13 +2725,16 @@ function multaDeHoje(c) {
 function telaCienciaCancelamento() {
   const c = caminhoCancelamento.condicoes;
   const e = c.escada;
-  const faixas = [
-    ['Mais de 360 dias antes da festa', `${e.mais360}%`, 'Mais de 360'],
-    ['De 360 a 181 dias antes', `${e.de360a181}%`, 'De 360 a 181'],
-    ['De 180 a 121 dias antes', `${e.de180a121}%`, 'De 180 a 121'],
-    ['De 120 a 31 dias antes', `${e.de120a31}%`, 'De 120 a 31'],
-    ['30 dias ou menos', 'valor integral', '30 dias ou menos'],
-  ];
+  // Termo antigo do ZapSign (30/11/2026): a tabela DELE, não a do termo novo.
+  const faixas = c.termo?.faixas
+    ? c.termo.faixas.map((f) => [f.rotulo, `${f.pct}%`, f.rotulo])
+    : [
+      ['Mais de 360 dias antes da festa', `${e.mais360}%`, 'Mais de 360'],
+      ['De 360 a 181 dias antes', `${e.de360a181}%`, 'De 360 a 181'],
+      ['De 180 a 121 dias antes', `${e.de180a121}%`, 'De 180 a 121'],
+      ['De 120 a 31 dias antes', `${e.de120a31}%`, 'De 120 a 31'],
+      ['30 dias ou menos', 'valor integral', '30 dias ou menos'],
+    ];
   const atual = (rotulo) => (c.faixa?.rotulo || '').startsWith(rotulo);
   const hojeTexto = c.faixa?.pct == null
     ? 'A data da festa ainda não está definida: a equipe confirma a multa com você.'
@@ -2724,8 +2841,8 @@ function telaRespostaDoMotivo() {
   const nome = primeiroNome();
   const multa = multaDeHoje(cc.condicoes);
   const lembrete = multa
-    ? `Lembrando: cancelar é quebrar o contrato e, pela cláusula 6.2, hoje a multa é de <b>${multa}</b>.`
-    : 'Lembrando: cancelar é quebrar o contrato, e a cláusula 6.2 prevê multa.';
+    ? `Lembrando: cancelar é quebrar o contrato e, pelo seu contrato ${clausula('6.2')}, hoje a multa é de <b>${multa}</b>.`
+    : `Lembrando: cancelar é quebrar o contrato, e o seu contrato prevê multa ${clausula('6.2')}.`;
   const pergunta = '<b>Você quer manter a sua formatura ou seguir com o cancelamento?</b>';
   const manterOuCancelar = [
     { texto: 'Quero manter a minha formatura', acao: folhaFormaturaMantida, principal: true },
@@ -2738,9 +2855,10 @@ function telaRespostaDoMotivo() {
       titulo: 'Dá para resolver <em>sem cancelar</em>',
       texto: `<p>Imprevistos acontecem, e muitas vezes dá para resolver sem cancelar.
         ${vencidas.length ? 'Você pode colocar tudo em dia agora pela 2ª via ou juntar as atrasadas num boleto único.' : ''}
-        Também dá para reorganizar as suas parcelas num valor mensal que caiba no seu orçamento: o contrato prevê só uma
-        taxa fixa de R$ 75 para a reprogramação ${clausula('17.3')}.</p>
-        <p>Cancelar não zera o que foi combinado: como você viu, hoje a multa é de <b>${multa || 'o percentual da cláusula 6.2'}</b>.</p>`,
+        Também dá para reorganizar as suas parcelas num valor mensal que caiba no seu orçamento${taxaReprogramacao()
+          ? `: o contrato prevê só uma taxa fixa de ${brl(taxaReprogramacao())} para a reprogramação ${clausula('17.3')}`
+          : ', conversando com a equipe'}.</p>
+        <p>Cancelar não zera o que foi combinado: como você viu, hoje a multa é de <b>${multa || 'o percentual previsto no seu contrato'}</b>.</p>`,
       botoes: [
         vencidas.length ? { texto: 'Colocar em dia agora', acao: () => abrirMotivo(motivoPorId('renegociacao')), principal: true } : null,
         { texto: 'Quero reorganizar as parcelas', acao: reorganizarAsParcelas, principal: !vencidas.length },
@@ -2809,8 +2927,8 @@ async function telaContaDoCancelamento() {
     : r.faixa.integral
       ? `<p>${nome ? `${nome}, faltam` : 'Faltam'} <b>${r.diasAteFesta} dias</b> para a sua festa (${dataCurta(r.dataFesta)}). Pela cláusula 6.4, o
         <b>valor integral da adesão (${brl(r.valorAdesao)})</b> é devido.</p>`
-      : `<p>${nome ? `${nome}, faltam` : 'Faltam'} <b>${r.diasAteFesta} dias</b> para a sua festa (${dataCurta(r.dataFesta)}). Pela cláusula 6.2 do seu
-        Termo de Adesão, quem cancela ${escapar(faixaMinuscula)} paga multa de <b>${r.faixa.pct}%</b> sobre o valor total da adesão
+      : `<p>${nome ? `${nome}, faltam` : 'Faltam'} <b>${r.diasAteFesta} dias</b> para a sua festa (${dataCurta(r.dataFesta)}). Pelo seu contrato
+        ${clausula('6.2')}, quem cancela ${escapar(faixaMinuscula)} paga multa de <b>${r.faixa.pct}%</b> sobre o valor total da adesão
         (${brl(r.valorAdesao)}). A sua multa fica em <b>${brl(r.multaValor)}</b>.</p>`;
 
   abrirFolha(`
@@ -3004,14 +3122,19 @@ async function telaPedido(id, erro, rascunho = null) {
     ${pedeDadosBancarios ? `
       <div class="cartao" id="dados-bancarios" style="margin-top:14px">
         <div class="secao-titulo" style="margin-top:0">Dados para a devolução</div>
+        <p class="rodape-nota" id="db-regras"><b>Antes de preencher:</b> a conta e a chave PIX precisam estar no <b>seu nome</b>, com o mesmo CPF do contrato. O banco só faz a devolução por PIX para chave <b>CPF ou CNPJ</b>; chave de e-mail, celular ou aleatória ele recusa. Sem chave CPF, a devolução vai por <b>TED</b> para a conta informada, então confira banco, agência e conta com o dígito.</p>
         <div class="campo"><label for="db-titular">Nome completo do titular</label><input id="db-titular" maxlength="255" autocomplete="name" /></div>
         <div class="campo"><label for="db-cpf">CPF do titular</label><input id="db-cpf" maxlength="14" inputmode="numeric" /></div>
-        <div class="campo"><label for="db-banco">Banco</label><input id="db-banco" maxlength="80" /></div>
-        <div class="campo"><label for="db-agencia">Agência</label><input id="db-agencia" maxlength="20" inputmode="numeric" /></div>
-        <div class="campo"><label for="db-conta">Conta com o dígito</label><input id="db-conta" maxlength="30" /></div>
+        <div class="campo"><label for="db-banco">Banco</label>
+          <select id="db-banco"><option value="">Escolha…</option>${BANCOS_DA_DEVOLUCAO.map((b) => `<option value="${b.codigo}">${escapar(b.nome)} (${b.codigo})</option>`).join('')}<option value="outro">Outro banco (informar o código)</option></select></div>
+        <div class="campo" id="db-campo-codigo" hidden><label for="db-codigo">Código do banco (3 números)</label><input id="db-codigo" maxlength="4" inputmode="numeric" placeholder="ex.: 085" /></div>
+        <div class="campo"><label for="db-agencia">Agência (sem o dígito)</label><input id="db-agencia" maxlength="6" inputmode="numeric" placeholder="ex.: 0001" /></div>
+        <div class="campo"><label for="db-conta">Conta com o dígito</label><input id="db-conta" maxlength="30" placeholder="ex.: 12345-6" /></div>
         <div class="campo"><label for="db-tipo">Tipo da chave PIX</label>
           <select id="db-tipo"><option value="">Escolha…</option><option value="cpf">CPF</option><option value="cnpj">CNPJ</option><option value="email">E-mail</option><option value="celular">Celular</option><option value="aleatoria">Chave aleatória</option></select></div>
         <div class="campo"><label for="db-chave">Chave PIX</label><input id="db-chave" maxlength="140" /></div>
+        <p class="rodape-nota" id="db-aviso-chave" hidden>O banco só faz a devolução por PIX para chave <b>CPF ou CNPJ</b>. Com esta chave, a devolução vai por <b>transferência para a conta informada acima</b>. Confira banco, agência e conta.</p>
+        <div class="faixa info" id="db-confira" hidden style="margin-top:12px"></div>
         <p class="erro" id="db-erro" hidden></p>
         <p class="rodape-nota">Os dados entram no termo de cancelamento e são usados só para a devolução.</p>
       </div>` : ''}
@@ -3051,6 +3174,29 @@ async function telaPedido(id, erro, rascunho = null) {
         el.querySelector('#db-titular')?.focus({ preventScroll: true });
       });
     }
+    // S7b (04/12/2026): banco da lista; "Outro banco" abre o campo do código.
+    const bancoDaLista = el.querySelector('#db-banco');
+    if (bancoDaLista) {
+      const mostrarCodigo = () => { el.querySelector('#db-campo-codigo').hidden = bancoDaLista.value !== 'outro'; };
+      bancoDaLista.addEventListener('change', mostrarCodigo);
+      mostrarCodigo();
+    }
+    // Mexeu em qualquer campo depois do "Confira": a conferência vale de novo.
+    el.querySelectorAll('#dados-bancarios input, #dados-bancarios select').forEach((c) => c.addEventListener('input', () => {
+      const confira = el.querySelector('#db-confira');
+      if (confira) confira.hidden = true;
+      f.dadosConferidos = null;
+    }));
+    // D16a (30/11/2026): chave de e-mail, celular ou aleatória → avisa que vai por transferência.
+    const tipoDaChave = el.querySelector('#db-tipo');
+    if (tipoDaChave) {
+      const avisarChave = () => {
+        const aviso = el.querySelector('#db-aviso-chave');
+        if (aviso) aviso.hidden = !tipoDaChave.value || ['cpf', 'cnpj'].includes(tipoDaChave.value);
+      };
+      tipoDaChave.addEventListener('change', avisarChave);
+      avisarChave();
+    }
     if (!podeResponder) return;
     el.querySelector('#resposta-texto').addEventListener('input', (e) => { f.texto = e.target.value; });
     ligarAnexos(el, f.anexos);
@@ -3064,11 +3210,22 @@ async function telaPedido(id, erro, rascunho = null) {
         if (r.vazio && !temMensagem) return r.mostrarErro('Preencha os dados para a devolução.');
         if (!r.vazio) {
           if (r.faltando) return r.mostrarErro(`Preencha ${r.faltando}.`);
+          // S7b (04/12/2026): tela "confira os seus dados" antes de enviar. O 2º toque em Enviar,
+          // com os mesmos dados, é a confirmação.
+          const assinatura = JSON.stringify(r.dados);
+          if (f.dadosConferidos !== assinatura) {
+            f.dadosConferidos = assinatura;
+            r.mostrarConferencia();
+            e.target.textContent = 'Está certo, enviar';
+            return;
+          }
           e.target.disabled = true; e.target.textContent = 'Enviando…';
           try {
             await chamar(`/solicitacoes/${id}/dados-bancarios`, { method: 'POST', body: JSON.stringify(r.dados) });
           } catch (err) {
             e.target.disabled = false; e.target.textContent = 'Enviar';
+            f.dadosConferidos = null;
+            el.querySelector('#db-confira').hidden = true;
             return r.mostrarErro(err.detalhe || 'Não foi possível enviar agora. Tente de novo.');
           }
           if (!temMensagem) {
@@ -3138,19 +3295,30 @@ function ligarAssuntoResolvido(el, s) {
  * o botão "Enviar" da resposta (um botão só, 23/11). O erro aparece em destaque no formulário:
  * no teste de 23/11 a recusa (CPF inválido) passou despercebida.
  */
+// S7b (04/12/2026): os bancos mais usados, a MESMA lista de crm-backend
+// area-formando/area-formando-bancos.ts (BANCOS_COMUNS). Mudou lá, mude aqui.
+const BANCOS_DA_DEVOLUCAO = [
+  ['001', 'Banco do Brasil'], ['104', 'Caixa'], ['237', 'Bradesco'], ['341', 'Itaú'], ['033', 'Santander'],
+  ['260', 'Nubank'], ['077', 'Inter'], ['336', 'C6 Bank'], ['380', 'PicPay'], ['323', 'Mercado Pago'],
+  ['290', 'PagBank'], ['748', 'Sicredi'], ['756', 'Sicoob'], ['041', 'Banrisul'], ['208', 'BTG Pactual'],
+  ['212', 'Banco Original'], ['197', 'Stone'], ['403', 'Cora'], ['070', 'BRB'], ['422', 'Safra'],
+].map(([codigo, nome]) => ({ codigo, nome }));
+
 function lerDadosBancarios(el) {
   const campo = (id) => el.querySelector(`#db-${id}`);
   const erro = campo('erro');
   const dados = {
     titular: campo('titular').value.trim(),
     cpf: campo('cpf').value.trim(),
-    banco: campo('banco').value.trim(),
+    bancoCodigo: campo('banco').value === 'outro' ? campo('codigo').value.trim() : campo('banco').value,
     agencia: campo('agencia').value.trim(),
     conta: campo('conta').value.trim(),
     tipoChave: campo('tipo').value,
     chave: campo('chave').value.trim(),
   };
-  const faltando = [['titular', 'o nome do titular'], ['cpf', 'o CPF'], ['banco', 'o banco'], ['agencia', 'a agência'], ['conta', 'a conta'], ['tipoChave', 'o tipo da chave PIX'], ['chave', 'a chave PIX']]
+  const doBanco = BANCOS_DA_DEVOLUCAO.find((b) => b.codigo === dados.bancoCodigo);
+  dados.banco = doBanco ? doBanco.nome : dados.bancoCodigo ? `Banco ${dados.bancoCodigo}` : '';
+  const faltando = [['titular', 'o nome do titular'], ['cpf', 'o CPF'], ['bancoCodigo', 'o banco'], ['agencia', 'a agência'], ['conta', 'a conta'], ['tipoChave', 'o tipo da chave PIX'], ['chave', 'a chave PIX']]
     .find(([k]) => !dados[k])?.[1] ?? null;
   const mostrarErro = (frase) => {
     erro.hidden = false;
@@ -3158,7 +3326,22 @@ function lerDadosBancarios(el) {
     erro.className = 'faixa alerta';
     erro.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
-  return { dados, faltando, vazio: Object.values(dados).every((v) => !v), mostrarErro };
+  const mostrarConferencia = () => {
+    erro.hidden = true;
+    const pix = ['cpf', 'cnpj'].includes(dados.tipoChave);
+    const quadro = campo('confira');
+    quadro.innerHTML = `<div><b>Confira os seus dados antes de enviar.</b> Se algo estiver errado, a devolução não chega.
+      <div class="dado"><span>Titular</span><b>${escapar(dados.titular)}</b></div>
+      <div class="dado"><span>CPF</span><b>${escapar(dados.cpf)}</b></div>
+      <div class="dado"><span>Banco</span><b>${escapar(dados.banco)}${doBanco ? ` (${dados.bancoCodigo})` : ''}</b></div>
+      <div class="dado"><span>Agência</span><b>${escapar(dados.agencia)}</b></div>
+      <div class="dado"><span>Conta</span><b>${escapar(dados.conta)}</b></div>
+      <div class="dado"><span>Como a devolução sai</span><b>${pix ? `PIX na chave ${escapar(dados.chave)}` : 'TED para a conta acima'}</b></div>
+      <p style="margin-top:6px">Está tudo certo? Toque em <b>Está certo, enviar</b>. Para corrigir, é só mudar o campo.</p></div>`;
+    quadro.hidden = false;
+    quadro.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  return { dados, faltando, vazio: ['titular', 'cpf', 'bancoCodigo', 'agencia', 'conta', 'tipoChave', 'chave'].every((k) => !dados[k]), mostrarErro, mostrarConferencia };
 }
 
 // ---------- 2ª via de parcela vencida ----------------------------------------
@@ -3177,6 +3360,7 @@ function formularioSegundaVia(id, boleto, erro) {
     <div class="sub">Venceu em ${dataCurta(boleto.vencimento)} · ${atraso} dia${atraso === 1 ? '' : 's'} de atraso</div>
 
     <div class="dado"><span>Valor da parcela</span><b>${brl(boleto.valor)}</b></div>
+    <div class="dado" id="p-linha-multa" hidden><span>Multa por atraso <small id="p-multa-pct"></small></span><b id="p-multa"></b></div>
     <div class="dado"><span>Juros de mora <small id="p-dias"></small></span><b id="p-juros">…</b></div>
     <div class="dado"><span>Novo vencimento</span><b>${dataCurta(novoVencimento)} <small>(em ${DIAS_SEGUNDA_VIA} dias)</small></b></div>
     <div class="dado"><span>Valor da 2ª via</span><b${boleto.taxaBoleto ? '' : ' class="destaque-valor"'} id="p-total">calculando…</b></div>
@@ -3200,6 +3384,12 @@ function formularioSegundaVia(id, boleto, erro) {
     chamar(`/financeiro/${id}/segunda-via/simular`, { method: 'POST', body: JSON.stringify({ novoVencimento }) })
       .then((e) => {
         if (!el.querySelector('#p-total')) return;   // a folha já mudou
+        // Multa de 2% do atraso, a mesma do boleto (30/11/2026).
+        if (e.multa > 0) {
+          el.querySelector('#p-linha-multa').hidden = false;
+          el.querySelector('#p-multa-pct').textContent = `(${String(e.multaPct).replace('.', ',')}%)`;
+          el.querySelector('#p-multa').textContent = `+ ${brl(e.multa)}`;
+        }
         el.querySelector('#p-juros').textContent = `+ ${brl(e.juros)}`;
         el.querySelector('#p-dias').textContent = `(1% ao mês, ${e.diasAtraso} dias)`;
         el.querySelector('#p-total').textContent = brl(e.total);
@@ -3354,8 +3544,8 @@ async function formularioNegociacao() {
     </div>
     <p class="rodape-nota">O pedido vai para o Financeiro com número de protocolo. A resposta chega em <b>Meus pedidos</b> e por e-mail.</p>
 
-    <p class="rodape-nota">Se a forma de pagamento for reprogramada, o termo prevê uma taxa fixa de
-    ${brl(taxa)} ${clausula("17.3")}.</p>
+    ${taxa ? `<p class="rodape-nota">Se a forma de pagamento for reprogramada, o termo prevê uma taxa fixa de
+    ${brl(taxa)} ${clausula("17.3")}.</p>` : ''}
     <div class="acoes dupla">
       <button class="botao" id="enviar-negociacao">Pedir contato da equipe</button>
       <button class="botao fantasma" data-fechar-folha>Cancelar</button>
@@ -4057,6 +4247,15 @@ function abaContrato() {
       documento vê a linha apagada com o motivo escrito, e o toque repete o
       motivo em vez de tentar baixar.
     */''}
+    ${/*
+      O QUE FALTA ASSINAR VEM ANTES DOS DOCUMENTOS (D3, Dani 17/11/2026).
+
+      Esta é a tela dos documentos do formando, e é aqui que ele procura o que
+      assinar — o aviso do Início só aponta para cá. Fica acima de "Meus
+      documentos" porque pendência vem antes de arquivo guardado.
+    */''}
+    <div id="para-assinar"></div>
+
     <div class="secao-titulo">Meus documentos</div>
     <div class="lista">
       ${itemDocumento({
@@ -4079,7 +4278,7 @@ function abaContrato() {
       <div class="dado"><span>Parcelas</span><b>${c.contratado.parcelas}× de ${brl(c.contratado.mensalidade)}</b></div>
       <div class="dado"><span>Primeira parcela</span><b>${dataCurta(c.contratado.primeiraParcela)}</b></div>
       ${c.taxaBoleto ? `<div class="dado"><span>Taxa administrativa de gestão de conta <small>(em cada boleto)</small></span><b>${brl(c.taxaBoleto)}</b></div>` : ''}
-      <div class="dado"><span>Se a parcela atrasar ${clausula("4.3")}</span><b>juros de 1% ao mês</b></div>
+      <div class="dado"><span>Se a parcela atrasar ${multaAtrasoPct() ? '' : clausula("4.3")}</span><b>${textoEncargosAtraso()}</b></div>
     </div>
 
     <div class="secao-titulo">Seus convites</div>
@@ -4134,6 +4333,7 @@ function abaContrato() {
   }));
   app.querySelector('#pedir')?.addEventListener('click', telaConvites);
   app.querySelector('#nomear')?.addEventListener('click', telaNomearConvidados);
+  carregarParaAssinar();
 }
 
 /**
@@ -4943,11 +5143,25 @@ const PERGUNTAS = [
   { p: 'As datas do cronograma podem mudar?', r: 'Podem: elas são confirmadas pela equipe junto com a comissão da turma. Toda mudança aparece no cronograma e nos avisos.' },
 ];
 
+// As respostas que dependem do contrato seguem o termo DESTE formando (30/11/2026).
+function perguntasDoContrato() {
+  return PERGUNTAS.map((q) => {
+    if (q.c === '17.3' && !taxaReprogramacao()) return { ...q, r: 'A reprogramação da forma de pagamento é combinada com a equipe.', c: null };
+    if (q.c === '8.1' && !temNoContrato('8.1')) {
+      return { ...q, r: `A parcela em atraso passa a ter ${textoEncargosAtraso()}, até o pagamento.`, c: '4.3' };
+    }
+    if (q.c === '4.3' && multaAtrasoPct()) {
+      return { ...q, r: q.r.replace('entram juros de mora de 1% ao mês', `entram multa de ${String(multaAtrasoPct()).replace('.', ',')}% e juros de mora de 1% ao mês`), c: null };
+    }
+    return q;
+  });
+}
+
 function telaPerguntas() {
   abrirFolha(`
     <h2>Dúvidas <em>frequentes</em></h2>
     <div class="sub">As perguntas que mais chegam para a equipe. Se a sua não estiver aqui, fale com a gente.</div>
-    ${PERGUNTAS.map((q) => `
+    ${perguntasDoContrato().map((q) => `
       <details class="faq-item">
         <summary>${escapar(q.p)}</summary>
         <p>${escapar(q.r)}${q.c ? ` ${clausula(q.c)}` : ''}</p>

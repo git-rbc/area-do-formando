@@ -65,7 +65,7 @@ const css = relativo(fs.readFileSync(path.join(RAIZ, 'publico', 'estilo.css'), '
  * código de acesso por WhatsApp a formando de verdade a cada teste. O local
  * continua em demonstração; só o que vai ao ar aponta para o CRM.
  */
-const API_DO_CRM = 'https://comercial-api.squareweb.app/api/area-formando';
+const API_DO_CRM = 'https://api-crm.eventosindaia.com.br/api/area-formando';
 
 // Os DOIS vão embutidos, e `window.API_URL` decide qual vale: o adaptador do
 // CRM começa com `if (!window.API_URL) return`, então sem a URL ele não se

@@ -472,6 +472,7 @@ const TIPOS_SOLICITACAO = {
   evento: 'Eventos e cronograma',
   contrato: 'Contrato',
   troca_turma: 'Troca de turma ou curso',
+  troca_pacote: 'Mudar de pacote',
   dados_cadastro: 'Correção de cadastro',
   cancelamento_duvida: 'Dúvida sobre adesão cancelada',
   outro: 'Pedido para a equipe',
@@ -517,7 +518,7 @@ const TEMA_DO_TIPO = {
   pagamento_duplicado: 'pagamentos', quitacao: 'pagamentos', boleto: 'pagamentos', lembrete: 'pagamentos',
   convites_extras: 'convites', convites: 'convites', convite_compra: 'convites',
   presenca: 'eventos', evento: 'eventos',
-  contrato: 'contrato', troca_turma: 'contrato', cancelamento: 'contrato', cancelamento_duvida: 'contrato',
+  contrato: 'contrato', troca_turma: 'contrato', troca_pacote: 'contrato', cancelamento: 'contrato', cancelamento_duvida: 'contrato',
   dados_contato: 'dados', dados_cadastro: 'dados',
 };
 const grupoDoTema = (tema) => [...(DIVISAO.find((r) => r.tema === tema)?.atendentes || [])];
@@ -1895,7 +1896,7 @@ async function api(req, res, url) {
   }
 
   // "Para assinar" (D3, 16/11/2026). No protótipo, um aditivo de convite de
-  // exemplo, para ver o bloco no início.
+  // exemplo, para ver o aviso no início e a lista em Contrato e convites (17/11).
   if (metodo === 'GET' && rota === '/para-assinar') {
     const adesao = exigirFormando(req, res); if (!adesao) return;
     return responder(res, 200, [{
