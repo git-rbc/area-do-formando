@@ -7687,6 +7687,10 @@ function abaContrato() {
   }));
   app.querySelector('#pedir')?.addEventListener('click', telaConvites);
   app.querySelector('#nomear')?.addEventListener('click', telaNomearConvidados);
+  // A lista do que falta assinar (D3, 17/11/2026). É a MESMA função do Início:
+  // lá ela acha `#aviso-assinar` e escreve o aviso; aqui acha `#para-assinar` e
+  // escreve a lista com os botões de assinar. Sem esta chamada o lugar fica
+  // vazio e o aviso do Início aponta para uma aba que não mostra nada.
   carregarParaAssinar();
 }
 
