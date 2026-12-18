@@ -1184,7 +1184,11 @@ async function simulacaoAntecipacao() {
   `, (el) => {
     el.querySelectorAll('[data-opcao]').forEach((b) => b.addEventListener('click', () => {
       const i = Number(b.dataset.opcao);
-      confirmarAntecipacao(opcoes[i], sims[i]);
+      const seguir = () => confirmarAntecipacao(opcoes[i], sims[i]);
+      // Só as que já têm boleto na mão dele: das outras não há o que ter pago.
+      const emitidas = opcoes[i].lista.filter((p) => ['em_aberto', 'em_atraso'].includes(p.status));
+      if (!emitidas.length) return seguir();
+      perguntarSeJaPagou(emitidas, { naoPagou: seguir, voltar: simulacaoAntecipacao });
     }));
   });
 }
@@ -1550,7 +1554,10 @@ async function abrirBoleto(id, { individual = false } = {}) {
 
   abrirFolha(corpo, (el) => {
     el.querySelector('#recibo')?.addEventListener('click', () => abrirRecibo(id));
-    el.querySelector('#segunda-via')?.addEventListener('click', () => formularioSegundaVia(id, b));
+    el.querySelector('#segunda-via')?.addEventListener('click', () => perguntarSeJaPagou([b], {
+      naoPagou: () => formularioSegundaVia(id, b),
+      voltar: () => abrirBoleto(id, { individual: true }),
+    }));
     // Só aparece quando a 2ª via ainda não existe do outro lado: a conversa é a
     // saída, e já vai com a parcela escrita para ninguém ter de explicar qual é.
     el.querySelector('#falar-equipe')?.addEventListener('click', () =>
@@ -3342,6 +3349,69 @@ function lerDadosBancarios(el) {
     quadro.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
   return { dados, faltando, vazio: ['titular', 'cpf', 'bancoCodigo', 'agencia', 'conta', 'tipoChave', 'chave'].every((k) => !dados[k]), mostrarErro, mostrarConferencia };
+}
+
+// ---------- "você já pagou este boleto?" -------------------------------------
+/**
+ * Antes de nascer um segundo boleto: 2ª via ou boleto único (decisão da Dani,
+ * 18/12/2026).
+ *
+ * O banco leva até 3 dias úteis para confirmar um pagamento, e nesse meio tempo
+ * a parcela aparece aqui como vencida. A Kerolin (7502) pagou em 14/12, viu a
+ * parcela vencida em 17/12, gerou a 2ª via e pagou de novo. Não há como
+ * consultar o pagamento antes do banco avisar, então a pergunta é a proteção.
+ *
+ * `jaPagou` só vem quando dá para seguir mesmo com o boleto pago; sem ele, o
+ * "Já paguei" para aqui e nada é gerado.
+ */
+function perguntarSeJaPagou(parcelas, { naoPagou, jaPagou, voltar }) {
+  const uma = parcelas.length === 1;
+  const visiveis = parcelas.slice(0, 6);
+  abrirFolha(`
+    <h2>Você já pagou ${uma ? 'este <em>boleto</em>' : 'algum destes <em>boletos</em>'}?</h2>
+    <div class="sub">O banco leva até 3 dias úteis para confirmar um pagamento. Até lá, a parcela continua
+    aparecendo em aberto ou vencida aqui, mesmo paga.</div>
+    ${visiveis.map((b) => `
+      <div class="dado">
+        <span>${escapar(nomeCobranca(b))} <small>(${b.status === 'em_atraso' || b.status === 'em_analise' ? 'venceu' : 'vence'} em ${dataCurta(b.vencimento)})</small></span>
+        <b>${brl(b.status === 'em_aberto' ? aPagar(b) : b.valor + (b.taxaBoleto || 0))}</b>
+      </div>`).join('')}
+    ${parcelas.length > visiveis.length ? `<p class="rodape-nota">e mais ${parcelas.length - visiveis.length}</p>` : ''}
+    <div class="faixa info" style="margin-top:14px"><div>Na dúvida, confira o extrato da sua conta. Se o aplicativo do
+    banco disse que o boleto <b>já foi pago</b>, escolha “Já paguei”.</div></div>
+    <div class="acoes dupla">
+      <button class="botao" id="ainda-nao-paguei">Ainda não paguei</button>
+      <button class="botao secundario" id="ja-paguei">Já paguei</button>
+    </div>
+    <div class="acoes">${voltar
+      ? '<button class="botao fantasma" id="voltar-pergunta">Voltar</button>'
+      : '<button class="botao fantasma" data-fechar-folha>Fechar</button>'}</div>
+  `, (el) => {
+    el.querySelector('#ainda-nao-paguei').addEventListener('click', () => naoPagou());
+    el.querySelector('#ja-paguei').addEventListener('click', () => (jaPagou ? jaPagou() : telaAguardarConfirmacao(parcelas)));
+    el.querySelector('#voltar-pergunta')?.addEventListener('click', () => voltar());
+  });
+}
+
+/** Já pagou: nada é gerado. O comprovante é o caminho se o banco demorar. */
+function telaAguardarConfirmacao(parcelas) {
+  const uma = parcelas.length === 1;
+  abrirFolha(`
+    <h2>Aguarde a <em>confirmação</em></h2>
+    <div class="sub">Não geramos outro boleto, para você não pagar duas vezes.</div>
+    <div class="faixa info"><div>A confirmação do banco chega em até <b>3 dias úteis</b> depois do pagamento, e a parcela
+    muda para <b>paga</b> sozinha. Se passar disso e ela continuar em aberto, envie o comprovante que a equipe confere.</div></div>
+    ${uma ? '' : '<div class="secao-titulo">Qual você pagou?</div>'}
+    ${parcelas.map((b) => `
+      <div class="acoes"><button class="botao secundario" data-comprovante="${escapar(b.id)}">${uma
+        ? 'Enviar comprovante' : `Comprovante da ${escapar(nomeCobranca(b).toLowerCase())} (${dataCurta(b.vencimento)})`}</button></div>`).join('')}
+    <div class="acoes"><button class="botao" data-fechar-folha>Entendi</button></div>
+  `, (el) => {
+    el.querySelectorAll('[data-comprovante]').forEach((botao) => botao.addEventListener('click', () => {
+      const b = parcelas.find((p) => String(p.id) === botao.dataset.comprovante);
+      formularioComprovante(b.id, b);
+    }));
+  });
 }
 
 // ---------- 2ª via de parcela vencida ----------------------------------------
