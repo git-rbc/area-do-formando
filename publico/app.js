@@ -846,6 +846,7 @@ function abaInicio() {
     ${faixaAdesaoCancelada()}
     ${painelAtencao()}
     <div id="aviso-assinar"></div>
+    <div id="aviso-cancelamento-parado"></div>
 
     <div class="frase">
       <div class="simbolo">
@@ -887,6 +888,7 @@ function abaInicio() {
 
   ligarBoletos();
   ligarPainelAtencao();
+  carregarCancelamentoParado();
   app.querySelectorAll('[data-ir]').forEach((b) => b.addEventListener('click', () => irPara(b.dataset.ir)));
   carregarParaAssinar();
 }
@@ -914,6 +916,36 @@ function abaInicio() {
  * Custa pouco porque isto roda DEPOIS da tela — se falhar, nada aparece, nem o
  * aviso nem a lista, e o resto do portal segue de pé.
  */
+// ---------- Fluxo N (21/12/2026): o cancelamento que ele começou e não terminou ----------
+/** Anota no CRM a tela do caminho do cancelamento em que o formando está. Nunca atrapalha a tela. */
+function anotarTelaDoCancelamento(tela, extra = {}) {
+  chamar('/cancelamento/rascunho', { method: 'POST', body: JSON.stringify({ tela, ...extra }) }).catch(() => {});
+}
+
+/** No Início: "você começou um cancelamento e não terminou", com o prazo e as duas saídas. */
+async function carregarCancelamentoParado() {
+  const caixa = app.querySelector('#aviso-cancelamento-parado');
+  if (!caixa) return;
+  let r = null;
+  try { r = await chamar('/cancelamento/rascunho'); } catch { return; }
+  if (!r || r.status !== 'andamento' || !app.contains(caixa)) return;
+  caixa.innerHTML = `
+    <div class="atencao">
+      <div class="atencao-topo"><span class="kicker traco">Pedido de cancelamento não concluído</span></div>
+      <div class="faixa" style="margin:6px 0"><div>Você começou um pedido de cancelamento e não terminou.${r.prazo ? ` Se não for concluído até <b>${dataCurta(r.prazo)}</b>, ele é arquivado` : ' Se não for concluído, ele é arquivado'} e a sua contratação continua valendo.</div></div>
+      <div class="acoes dupla">
+        <button class="botao secundario" id="parado-continuar">Continuar de onde parei</button>
+        <button class="botao" id="parado-manter">Quero manter a minha formatura</button>
+      </div>
+    </div>`;
+  caixa.querySelector('#parado-continuar').addEventListener('click', () => telaCancelamentoAviso());
+  caixa.querySelector('#parado-manter').addEventListener('click', async () => {
+    await chamar('/cancelamento/rascunho/desistir', { method: 'POST', body: '{}' }).catch(() => {});
+    caixa.innerHTML = '';
+    folhaFormaturaMantida();
+  });
+}
+
 async function carregarParaAssinar() {
   const aviso = app.querySelector('#aviso-assinar');
   const lista = app.querySelector('#para-assinar');
@@ -2877,6 +2909,10 @@ const falaEmCancelar = (texto) => /\b(cancel|desist)/.test(semAcento(texto));
 const falaDeLutoOuDoenca = (texto) =>
   /\b(falec|faleceu|obito|luto|morte|morreu|doenca|doente|cancer|tumor|internad|internacao|uti\b|gravidez de risco|gestacao de risco|quimioterapia|hospital)/.test(semAcento(texto));
 
+// S2b (04/12/2026): queixa escrita — a MESMA lista do CRM (formatura-cancelamento-autoatendimento.regras.ts).
+const falaDeQueixa = (texto) =>
+  /\b(insatisf|mal atendid|descaso|nao gostei|nao me agradou|decepcion|pessimo|horrivel|reclama|desrespeit|falta de respeito|enganad|propaganda enganosa)/.test(semAcento(texto));
+
 // T14 (decisão de 17/11/2026): embaixo de todo pedido.
 const FRASE_SETE_DIAS = 'Acompanhe a sua solicitação por aqui. Se a equipe pedir alguma informação e você não der retorno em até 7 dias, a solicitação será encerrada e arquivada.';
 const FRASE_SETE_DIAS_CANCELAMENTO = 'Com a solicitação arquivada, o cancelamento não acontece: a sua adesão e os boletos continuam valendo.';
@@ -2942,6 +2978,7 @@ function multaDeHoje(c) {
 
 // T7 — a ciência: só a quebra do contrato e a multa (decisão de 17/11/2026), em % (19/11).
 function telaCienciaCancelamento() {
+  anotarTelaDoCancelamento('regras');
   const c = caminhoCancelamento.condicoes;
   const e = c.escada;
   // Termo antigo do ZapSign (30/11/2026): a tabela DELE, não a do termo novo.
@@ -2995,6 +3032,8 @@ function telaCienciaCancelamento() {
 
 // "Quero manter" antes de existir pedido: nada a encerrar, só a confirmação (T9).
 function folhaFormaturaMantida() {
+  // Fluxo N: "Quero manter" no meio do caminho conta como retido (sai do quadro da equipe).
+  if (caminhoCancelamento) chamar('/cancelamento/rascunho/desistir', { method: 'POST', body: '{}' }).catch(() => {});
   caminhoCancelamento = null;
   abrirFolha(`
     <h2>Que bom${primeiroNome() ? `, <em>${primeiroNome()}</em>` : ''}!</h2>
@@ -3005,6 +3044,7 @@ function folhaFormaturaMantida() {
 // T0 — o motivo e a mensagem complementar, obrigatória (decisão de 19/11/2026).
 function telaMotivoCancelamento(erro) {
   const cc = caminhoCancelamento;
+  anotarTelaDoCancelamento('motivo');
   abrirFolha(`
     <div class="olho-ajuda">Pedido de cancelamento</div>
     <h2>Qual é o <em>motivo</em>?</h2>
@@ -3048,7 +3088,8 @@ function telaMotivoCancelamento(erro) {
     continuar.addEventListener('click', () => {
       cc.mensagem = msg.value.trim();
       if (falaDeLutoOuDoenca(cc.mensagem)) return enviarPedidoDeCancelamento({ sensivel: true });
-      if (cc.motivo === 'Insatisfação') return enviarPedidoDeCancelamento();
+      // S2b (04/12/2026): queixa escrita em qualquer motivo também vai para a equipe conversar.
+      if (cc.motivo === 'Insatisfação' || falaDeQueixa(cc.mensagem)) return enviarPedidoDeCancelamento();
       return telaRespostaDoMotivo();
     });
   });
@@ -3057,6 +3098,7 @@ function telaMotivoCancelamento(erro) {
 // T1, T2, T3, T5, T6 — a resposta de cada motivo (Insatisfação, T4, vai direto para a equipe).
 function telaRespostaDoMotivo() {
   const cc = caminhoCancelamento;
+  anotarTelaDoCancelamento('resposta', { motivo: cc.motivo });
   const nome = primeiroNome();
   const multa = multaDeHoje(cc.condicoes);
   const lembrete = multa
@@ -3132,44 +3174,214 @@ function reorganizarAsParcelas() {
   formularioAjuda(motivoPorId('renegociacao'), null, ctx, { valores: {}, texto: cc.mensagem, anexos: [] });
 }
 
-// T7c — a multa em REAIS, só quando ele escolhe cancelar (decisão de 19/11/2026).
-async function telaContaDoCancelamento() {
-  abrirFolha('<div class="vazio">Calculando…</div>');
-  let r;
-  try { r = await chamar('/cancelamento/conta'); }
-  catch { r = null; }
-  const nome = primeiroNome();
-  const faixa = String(r?.faixa?.rotulo || '');
-  const faixaMinuscula = faixa ? faixa.charAt(0).toLowerCase() + faixa.slice(1) : '';
-  const texto = !r || r.multaValor == null
-    ? `<p>A data da sua festa ainda não está definida no sistema, então a equipe confirma a multa com você antes do termo.</p>`
-    : r.faixa.integral
-      ? `<p>${nome ? `${nome}, faltam` : 'Faltam'} <b>${r.diasAteFesta} dias</b> para a sua festa (${dataCurta(r.dataFesta)}). Pela cláusula 6.4, o
-        <b>valor integral da adesão (${brl(r.valorAdesao)})</b> é devido.</p>`
-      : `<p>${nome ? `${nome}, faltam` : 'Faltam'} <b>${r.diasAteFesta} dias</b> para a sua festa (${dataCurta(r.dataFesta)}). Pelo seu contrato
-        ${clausula('6.2')}, quem cancela ${escapar(faixaMinuscula)} paga multa de <b>${r.faixa.pct}%</b> sobre o valor total da adesão
-        (${brl(r.valorAdesao)}). A sua multa fica em <b>${brl(r.multaValor)}</b>.</p>`;
+// ---------- autoatendimento do cancelamento (Dani, 21/12/2026; Fluxo S) ----------
+// Depois do "Quero cancelar": Sua conta (S4) → Como pagar (S6, só se há saldo a pagar) →
+// Revise e confirme (S8). A conta é a do CRM pelo termo de cada formando; o servidor
+// confere tudo de novo, manda o termo para "Para assinar" e formaliza depois da assinatura.
+const formaDaConta = (v) => brl(Number(v || 0));
 
+/** S4 — Sua conta. */
+async function telaContaDoCancelamento() {
+  abrirFolha('<div class="vazio">Calculando a sua conta…</div>');
+  const cc = caminhoCancelamento;
+  let r = null;
+  try { r = await chamar('/cancelamento/conta-completa'); } catch { r = null; }
+  if (!r) return telaContaSoDaMulta();
+  cc.conta = r;
+  anotarTelaDoCancelamento('conta', { motivo: cc.motivo, resultadoVisto: r.resultado, valorVisto: r.valorResultado });
+  const nome = primeiroNome();
+  const linhaMulta = r.semMultaSeteDias
+    ? `<p>O seu pedido veio em até 7 dias da assinatura da adesão: o cancelamento é <b>sem multa</b>.</p>`
+    : `<p>${nome ? `${nome}, pelo` : 'Pelo'} seu contrato (${escapar(r.clausula)}), a multa de cancelamento é de <b>${r.multaPct}%</b> do valor total da adesão
+       ${r.faixa ? `(${escapar(r.faixa.charAt(0).toLowerCase() + r.faixa.slice(1))}${r.dataFesta ? `, festa em ${dataCurta(r.dataFesta)}` : ''})` : ''}:
+       ${r.multaPct}% de ${formaDaConta(r.valorAdesao)} = <b>${formaDaConta(r.multaValor)}</b>.</p>`;
+  const linhaPago = r.totalPago > 0
+    ? `<p>Descontamos o que você já pagou: ${r.parcelasPagas} mensalidade${r.parcelasPagas === 1 ? '' : 's'}, no total de <b>${formaDaConta(r.totalPago)}</b>. A taxa do boleto e os juros de atraso não entram nessa soma.</p>`
+    : '<p>Você ainda não pagou nenhuma mensalidade.</p>';
+  const resultado = r.resultado === 'a_pagar'
+    ? { rotulo: 'Fica para pagar', valor: r.valorResultado }
+    : r.resultado === 'reembolso'
+      ? { rotulo: 'Você recebe de volta', valor: r.valorResultado }
+      : { rotulo: 'Nada a pagar nem a receber', valor: 0 };
+  abrirFolha(`
+    <div class="olho-ajuda">Pedido de cancelamento · 1 de ${r.resultado === 'a_pagar' ? 3 : 2}</div>
+    <h2>A sua <em>conta</em></h2>
+    <div class="texto-resposta">
+      ${linhaMulta}
+      ${linhaPago}
+      ${(r.contratosAParte || []).map((c) => `<p>${escapar(c.nome)}: contrato à parte, com ${formaDaConta(c.pago)} pago. A equipe confere esse acerto antes do termo.</p>`).join('')}
+    </div>
+    ${r.semMultaSeteDias ? '' : `<div class="dado"><span>Multa (${r.multaPct}%)</span><b>${formaDaConta(r.multaValor)}</b></div>`}
+    <div class="dado"><span>Já pago</span><b>${formaDaConta(r.totalPago)}</b></div>
+    <div class="dado"><span>${resultado.rotulo}</span><b class="destaque-valor">${formaDaConta(resultado.valor)}</b></div>
+    <p class="rodape-nota">Cálculo pelo seu contrato. ${r.equipeConfere ? 'A equipe confere antes de o termo sair.' : 'O termo de cancelamento sai com estes valores.'}</p>
+    <div class="acoes" style="flex-direction:column;gap:10px">
+      <button class="botao" id="conta-seguir">${r.resultado === 'a_pagar' ? 'Continuar: como pagar' : 'Continuar'}</button>
+      <button class="botao secundario" id="conta-manter">Quero manter a minha formatura</button>
+    </div>
+  `, (el) => {
+    el.querySelector('#conta-manter').addEventListener('click', folhaFormaturaMantida);
+    el.querySelector('#conta-seguir').addEventListener('click', () => (r.resultado === 'a_pagar' ? telaComoPagar() : telaRevisarCancelamento()));
+  });
+}
+
+/** Sem a conta completa (servidor fora ou turma sem data): o caminho antigo, só a multa. */
+async function telaContaSoDaMulta() {
+  let r = null;
+  try { r = await chamar('/cancelamento/conta'); } catch { r = null; }
+  const texto = !r || r.multaValor == null
+    ? '<p>A data da sua festa ainda não está definida no sistema, então a equipe confirma a conta com você antes do termo.</p>'
+    : `<p>Faltam <b>${r.diasAteFesta} dias</b> para a sua festa (${dataCurta(r.dataFesta)}). A sua multa fica em <b>${brl(r.multaValor)}</b>. A equipe confere a conta completa e responde por aqui.</p>`;
   abrirFolha(`
     <div class="olho-ajuda">Pedido de cancelamento</div>
     <h2>Antes de <em>confirmar</em></h2>
-    <div class="texto-resposta">
-      ${texto}
-      <p>Ao confirmar, o pedido é registrado com a data de hoje, que é a que vale para a multa. A equipe confere a conta e
-      envia o termo de cancelamento para você assinar; até lá, o contrato e os boletos continuam valendo.</p>
-    </div>
-    ${r && r.multaValor != null ? `<div class="dado"><span>Multa ${r.faixa.integral ? '(valor integral)' : `(${r.faixa.pct}%)`}</span><b class="destaque-valor">${brl(r.multaValor)}</b></div>` : ''}
+    <div class="texto-resposta">${texto}<p>Ao confirmar, o pedido é registrado com a data de hoje, que é a que vale para a multa. Até o termo ser assinado, o contrato e os boletos continuam valendo.</p></div>
     <div class="acoes" style="flex-direction:column;gap:10px">
       <button class="botao" id="conta-manter">Quero manter a minha formatura</button>
       <button class="botao secundario" id="conta-confirmar">Confirmar o cancelamento</button>
     </div>
   `, (el) => {
     el.querySelector('#conta-manter').addEventListener('click', folhaFormaturaMantida);
-    el.querySelector('#conta-confirmar').addEventListener('click', (ev) => {
+    el.querySelector('#conta-confirmar').addEventListener('click', (ev) => { ev.target.disabled = true; ev.target.textContent = 'Registrando…'; enviarPedidoDeCancelamento(); });
+  });
+}
+
+/**
+ * S6 — Como pagar. `pedidoId` = a escolha é feita depois, dentro do pedido (a 1ª resposta pediu);
+ * sem ele, é o caminho do pedido novo e a escolha segue para a revisão.
+ */
+async function telaComoPagar({ pedidoId = null, conta = null } = {}) {
+  let r = conta || caminhoCancelamento?.conta;
+  if (!r) {
+    abrirFolha('<div class="vazio">Calculando…</div>');
+    try { r = await chamar('/cancelamento/conta-completa'); } catch { return abrirFolha('<div class="vazio">Não foi possível abrir agora. Tente de novo em instantes.</div><div class="acoes"><button class="botao fantasma" data-fechar-folha>Fechar</button></div>'); }
+  }
+  const f = r.formas || { pix: null, boleto: [], cartao: [] };
+  const opcoes = [
+    f.pix ? { forma: 'pix', parcelas: 1, titulo: 'Pix à vista', detalhe: `${formaDaConta(f.pix)}, sem juros` } : null,
+    ...(f.boleto || []).map((b) => ({ forma: 'boleto', parcelas: b.parcelas, titulo: `Boleto em ${b.parcelas}x`, detalhe: `${b.parcelas}x de ${formaDaConta(b.valorParcela)} (com a taxa do boleto)` })),
+    ...(f.cartao || []).map((c) => ({ forma: 'cartao', parcelas: c.parcelas, titulo: `Cartão em ${c.parcelas}x`, detalhe: `${c.parcelas}x de ${formaDaConta(c.valorParcela)} · total ${formaDaConta(c.valorTotal)}` })),
+  ].filter(Boolean);
+  const semCartao = opcoes.filter((o) => o.forma !== 'cartao');
+  if (!pedidoId) anotarTelaDoCancelamento('forma');
+  const doCartao = opcoes.filter((o) => o.forma === 'cartao');
+  abrirFolha(`
+    <div class="olho-ajuda">Pedido de cancelamento${pedidoId ? '' : ' · 2 de 3'}</div>
+    <h2>Como você quer <em>pagar</em>?</h2>
+    <div class="sub">Valor a pagar: <b>${formaDaConta(r.valorResultado)}</b>. A cobrança sai depois da assinatura do termo, com prazo de até ${r.prazoParaPagarDiasUteis || 10} dias úteis.</div>
+    <div class="acoes-empilhadas" style="margin-top:12px">
+      ${semCartao.map((o) => `<button class="botao secundario" data-opcao="${o.forma}:${o.parcelas}" style="text-align:left"><b>${escapar(o.titulo)}</b><br><small>${escapar(o.detalhe)}</small></button>`).join('')}
+    </div>
+    ${doCartao.length ? `
+      <div class="campo" style="margin-top:12px"><label for="cartao-parcelas">Cartão de crédito (com os juros e a taxa da operadora)</label>
+        <select id="cartao-parcelas">${doCartao.map((o) => `<option value="${o.parcelas}">${escapar(o.detalhe)}</option>`).join('')}</select></div>
+      <button class="botao secundario" id="escolher-cartao">Pagar no cartão</button>` : ''}
+    <p class="erro" id="pagar-erro" hidden></p>
+    <div class="acoes" style="flex-direction:column;gap:10px;margin-top:14px">
+      <button class="botao fantasma" id="outra-forma">Preciso de outra forma de pagamento</button>
+      ${pedidoId ? '' : '<button class="botao fantasma" id="pagar-voltar">Voltar</button>'}
+    </div>
+  `, (el) => {
+    const escolher = async (forma, parcelas, botao) => {
+      const rotulo = (opcoes.find((o) => o.forma === forma && o.parcelas === parcelas) || {}).detalhe || '';
+      if (!pedidoId) {
+        caminhoCancelamento.escolha = { forma, parcelas, rotulo: `${forma === 'pix' ? 'Pix à vista' : forma === 'cartao' ? `Cartão em ${parcelas}x` : `Boleto em ${parcelas}x`}: ${rotulo}` };
+        caminhoCancelamento.outraForma = false;
+        return telaRevisarCancelamento();
+      }
+      botao.disabled = true; botao.textContent = 'Enviando…';
+      try {
+        await chamar(`/solicitacoes/${pedidoId}/cancelamento/forma`, { method: 'POST', body: JSON.stringify({ forma, parcelas }) });
+        avisar('Pronto: o termo está em Para assinar');
+        telaPedido(pedidoId);
+      } catch (err) {
+        botao.disabled = false;
+        const e = el.querySelector('#pagar-erro'); e.hidden = false; e.textContent = err.detalhe || 'Não foi possível registrar agora. Tente de novo.';
+      }
+    };
+    el.querySelectorAll('[data-opcao]').forEach((b) => b.addEventListener('click', () => {
+      const [forma, n] = b.dataset.opcao.split(':');
+      escolher(forma, Number(n), b);
+    }));
+    el.querySelector('#escolher-cartao')?.addEventListener('click', (ev) => escolher('cartao', Number(el.querySelector('#cartao-parcelas').value), ev.target));
+    el.querySelector('#pagar-voltar')?.addEventListener('click', telaContaDoCancelamento);
+    el.querySelector('#outra-forma').addEventListener('click', async (ev) => {
+      if (!pedidoId) {
+        caminhoCancelamento.escolha = null;
+        caminhoCancelamento.outraForma = true;
+        return telaRevisarCancelamento();
+      }
+      ev.target.disabled = true;
+      try {
+        await chamar(`/solicitacoes/${pedidoId}/cancelamento/outra-forma`, { method: 'POST', body: JSON.stringify({ texto: '' }) });
+        avisar('A equipe vai propor outra forma');
+        telaPedido(pedidoId);
+      } catch (err) {
+        ev.target.disabled = false;
+        const e = el.querySelector('#pagar-erro'); e.hidden = false; e.textContent = err.detalhe || 'Não foi possível registrar agora. Tente de novo.';
+      }
+    });
+  });
+}
+
+/** S8 — Revise e confirme, com os próximos passos. */
+function telaRevisarCancelamento() {
+  const cc = caminhoCancelamento;
+  const r = cc.conta;
+  anotarTelaDoCancelamento('revisao');
+  const passos = r.resultado === 'a_pagar'
+    ? (cc.outraForma
+      ? 'A equipe vai propor outra forma de pagamento por aqui, no pedido. Com a forma combinada, o termo de cancelamento fica para você assinar.'
+      : `O termo de cancelamento fica pronto para você assinar em <b>Para assinar</b>, aqui no portal, e também vai para o seu e-mail. Depois da assinatura, a cobrança sai sozinha, e o prazo para pagar é de até ${r.prazoParaPagarDiasUteis || 10} dias úteis.`)
+    : r.resultado === 'reembolso'
+      ? 'No pedido, você preenche os dados da conta para a devolução (no seu nome). Com eles, o termo fica pronto para assinar em <b>Para assinar</b>. Depois da assinatura, a devolução é programada no prazo do seu contrato e você recebe o comprovante por aqui.'
+      : 'O termo de cancelamento fica pronto para você assinar em <b>Para assinar</b>, aqui no portal, e também vai para o seu e-mail.';
+  abrirFolha(`
+    <div class="olho-ajuda">Pedido de cancelamento · ${r.resultado === 'a_pagar' ? '3 de 3' : '2 de 2'}</div>
+    <h2>Revise e <em>confirme</em></h2>
+    <div class="dado"><span>Motivo</span><b>${escapar(cc.motivo)}</b></div>
+    <div class="dado"><span>${r.resultado === 'a_pagar' ? 'Fica para pagar' : r.resultado === 'reembolso' ? 'Você recebe de volta' : 'Acerto'}</span><b>${r.resultado === 'quitado' ? 'nada a pagar nem a receber' : formaDaConta(r.valorResultado)}</b></div>
+    ${r.resultado === 'a_pagar' ? `<div class="dado"><span>Forma de pagamento</span><b>${cc.outraForma ? 'outra forma, a combinar com a equipe' : escapar(cc.escolha?.rotulo || '')}</b></div>` : ''}
+    <div class="texto-resposta" style="margin-top:12px">
+      <p><b>Próximos passos e prazo.</b> ${passos}</p>
+      <p>Ao confirmar, o pedido é registrado com a data de hoje, que é a que vale para o contrato. Até a assinatura do termo, o contrato e os boletos continuam valendo, e você pode desistir pelo pedido, sem custo.</p>
+    </div>
+    <div class="acoes" style="flex-direction:column;gap:10px">
+      <button class="botao" id="revisar-confirmar">Confirmar o cancelamento</button>
+      <button class="botao secundario" id="revisar-manter">Quero manter a minha formatura</button>
+      <button class="botao fantasma" id="revisar-voltar">Voltar</button>
+    </div>
+  `, (el) => {
+    el.querySelector('#revisar-manter').addEventListener('click', folhaFormaturaMantida);
+    el.querySelector('#revisar-voltar').addEventListener('click', () => (r.resultado === 'a_pagar' ? telaComoPagar() : telaContaDoCancelamento()));
+    el.querySelector('#revisar-confirmar').addEventListener('click', (ev) => {
       ev.target.disabled = true; ev.target.textContent = 'Registrando…';
       enviarPedidoDeCancelamento();
     });
   });
+}
+
+/** S8b — a linha do tempo do cancelamento, dentro do pedido. */
+async function desenharAndamentoDoCancelamento(caixa, pedidoId, aberto) {
+  if (!caixa) return;
+  let a = null;
+  try { a = await chamar('/cancelamento/andamento'); } catch { return; }
+  if (!a || !a.etapas) return;
+  const vez = { formando: 'Sua vez', equipe: 'Vez da equipe', financeiro: 'Vez do Financeiro' }[a.vez] || '';
+  caixa.innerHTML = `
+    <div class="cartao" style="margin-top:12px">
+      <div class="secao-titulo" style="margin-top:0">Andamento do cancelamento</div>
+      ${a.etapas.map((e) => `<div class="dado"><span>${e.feito ? '✓' : '○'} ${escapar(e.rotulo)}</span><b>${e.em ? dataCurta(String(e.em).slice(0, 10)) : ''}</b></div>`).join('')}
+      ${a.proximo ? `<div class="faixa info" style="margin-top:10px"><div><b>${escapar(vez)}:</b> ${escapar(a.proximo)}</div></div>` : ''}
+      <div class="acoes-empilhadas" style="margin-top:10px">
+        ${a.etapa === 'escolher' && aberto ? '<button class="botao" id="and-escolher">Escolher a forma de pagamento</button>' : ''}
+        ${a.proximo && a.proximo.includes('Para assinar') ? '<button class="botao" id="and-assinar">Assinar o termo</button>' : ''}
+        ${a.proximo && a.proximo.includes('Financeiro') ? '<button class="botao" id="and-pagar">Ir para Financeiro</button>' : ''}
+      </div>
+    </div>`;
+  caixa.querySelector('#and-escolher')?.addEventListener('click', () => telaComoPagar({ pedidoId }));
+  caixa.querySelector('#and-assinar')?.addEventListener('click', () => { fecharFolha(); irPara('contrato'); });
+  caixa.querySelector('#and-pagar')?.addEventListener('click', () => { fecharFolha(); irPara('financeiro'); });
 }
 
 /**
@@ -3178,7 +3390,12 @@ async function telaContaDoCancelamento() {
  */
 async function enviarPedidoDeCancelamento({ sensivel = false } = {}) {
   const cc = caminhoCancelamento;
-  const payload = { motivo: cc.motivo, observacoes: cc.mensagem, ciente: true, ...(sensivel ? { sensivel: true } : {}) };
+  const payload = {
+    motivo: cc.motivo, observacoes: cc.mensagem, ciente: true, ...(sensivel ? { sensivel: true } : {}),
+    // S6 (21/12/2026): a forma escolhida na tela vai junto; o servidor confere e manda o termo.
+    ...(cc.escolha ? { escolha: { forma: cc.escolha.forma, parcelas: cc.escolha.parcelas } } : {}),
+    ...(cc.outraForma ? { outraForma: true } : {}),
+  };
   abrirFolha('<div class="vazio">Registrando…</div>');
   let r;
   try {
@@ -3202,7 +3419,7 @@ async function enviarPedidoDeCancelamento({ sensivel = false } = {}) {
       protocolo: r.protocolo, pedidoId: r.id, nota,
     });
   }
-  if (cc.motivo === 'Insatisfação') {
+  if (cc.motivo === 'Insatisfação' || falaDeQueixa(cc.mensagem)) {
     return folhaPedidoEnviado({
       titulo: 'A equipe vai <em>conversar</em> com você',
       sub: `Sentimos muito que algo não tenha saído como você esperava${nome ? `, ${nome}` : ''}. A sua mensagem foi para a equipe da formatura, que vai entender o seu caso e conversar com você por aqui, antes de qualquer decisão.`,
@@ -3211,7 +3428,15 @@ async function enviarPedidoDeCancelamento({ sensivel = false } = {}) {
   }
   return folhaPedidoEnviado({
     titulo: 'Pedido de cancelamento <em>registrado</em>',
-    sub: `Pronto${nome ? `, ${nome}` : ''}. O seu pedido foi registrado em ${dataCurta(hoje())}, e é essa a data que vale para o contrato. A equipe confere a conta e você recebe o termo de cancelamento por e-mail para assinar. Até o termo ser assinado e o cancelamento formalizado, os boletos continuam valendo. Mudou de ideia? É só abrir o pedido em Meus pedidos e tocar em "Este assunto já foi resolvido", sem custo nenhum.`,
+    sub: `Pronto${nome ? `, ${nome}` : ''}. O seu pedido foi registrado em ${dataCurta(hoje())}, e é essa a data que vale para o contrato. ${
+      cc.conta?.resultado === 'reembolso'
+        ? 'Abra o pedido e preencha os dados da conta para a devolução: com eles, o termo fica pronto para assinar em Para assinar.'
+        : cc.outraForma || cc.conta?.equipeConfere || !cc.conta
+          ? 'A equipe confere e responde por aqui em até 1 dia útil.'
+          : cc.conta?.resultado === 'a_pagar' && !cc.escolha
+            ? 'Abra o pedido para escolher a forma de pagamento.'
+            : 'Em instantes, o termo de cancelamento aparece em Para assinar, aqui no portal, e também vai para o seu e-mail.'
+    } Até o termo ser assinado, os boletos continuam valendo. Mudou de ideia? Abra o pedido e toque em "Desistir do cancelamento", sem custo.`,
     protocolo: r.protocolo, pedidoId: r.id, nota,
   });
 }
@@ -3248,6 +3473,15 @@ async function telaMeusPedidos() {
   catch { return abrirFolha('<div class="vazio">Não foi possível abrir seus pedidos agora.</div>'); }
   const lista = r.solicitacoes || [];
   const esperando = lista.filter((s) => s.status === 'aguardando_formando');
+  // Fluxo N (21/12/2026): o cancelamento começado e não concluído também aparece aqui.
+  const parado = await chamar('/cancelamento/rascunho').catch(() => null);
+  const itemParado = !parado ? '' : parado.status === 'andamento'
+    ? `<button class="item" id="pedido-parado"><div class="quando"><strong>Pedido de cancelamento não concluído</strong>
+        <span>Você começou e não terminou${parado.prazo ? `. Arquiva em ${dataCurta(parado.prazo)} se não for concluído` : ''}. Toque para continuar.</span></div>
+        <div class="quanto"><b>${dataCurta(String(parado.iniciadoEm).slice(0, 10))}</b><span class="seta">›</span></div></button>`
+    : `<div class="item"><div class="quando"><strong>Pedido de cancelamento não concluído</strong>
+        <span>Arquivado em ${dataCurta(String(parado.encerradoEm || '').slice(0, 10))}. A sua contratação continua valendo.</span>
+        <span class="marca-status s-nao_gerado">Arquivado sem conclusão</span></div></div>`;
 
   abrirFolha(`
     <h2>Meus <em>pedidos</em></h2>
@@ -3257,6 +3491,7 @@ async function telaMeusPedidos() {
     ${esperando.length ? `<div class="faixa alerta"><div><b>${esperando.length === 1 ? 'Um pedido espera' : `${esperando.length} pedidos esperam`} a sua resposta.</b>
       A equipe precisa de uma informação para continuar.</div></div>` : ''}
 
+    ${itemParado ? `<div class="lista">${itemParado}</div>` : ''}
     ${lista.length ? `
       <div class="lista">
         ${lista.map((s) => `
@@ -3279,6 +3514,7 @@ async function telaMeusPedidos() {
     el.querySelector('#novo-pedido').addEventListener('click', telaAjuda);
     prepararFaixaDosAvisos(el);
     el.querySelectorAll('[data-pedido]').forEach((b) => b.addEventListener('click', () => telaPedido(b.dataset.pedido)));
+    el.querySelector('#pedido-parado')?.addEventListener('click', () => telaCancelamentoAviso());
   });
 }
 
@@ -3330,6 +3566,8 @@ async function telaPedido(id, erro, rascunho = null) {
     ${pedeDadosBancarios
       ? '<div class="faixa alerta" style="margin-top:12px"><div><b>Falta enviar os seus dados bancários.</b> Preencha o formulário "Dados para a devolução", logo abaixo da conversa, e toque em Enviar.</div><button class="botao" id="ir-dados-bancarios" style="margin-top:8px">Preencher os dados</button></div>'
       : s.status === 'aguardando_formando' ? '<div class="faixa alerta" style="margin-top:12px"><div><b>A equipe precisa de você.</b> Responda abaixo para o pedido continuar.</div></div>' : ''}
+
+    ${ehCancelamento ? '<div id="andamento-cancelamento"></div>' : ''}
 
     <div class="conversa">
       ${(s.mensagens || []).map(bolha).join('')}
@@ -3384,6 +3622,8 @@ async function telaPedido(id, erro, rascunho = null) {
     const conversa = el.querySelector('.conversa');
     conversa?.lastElementChild?.scrollIntoView({ block: 'nearest' });
     if (!encerrado) ligarAssuntoResolvido(el, s);
+    // S8b (21/12/2026): a linha do tempo do cancelamento e o próximo passo.
+    if (ehCancelamento) desenharAndamentoDoCancelamento(el.querySelector('#andamento-cancelamento'), s.id, !encerrado);
     if (pedeDadosBancarios) {
       // D11: o formulário fica abaixo da conversa; a Aline (teste de 23/11) não o viu e respondeu
       // pela caixa de mensagem. O botão do aviso leva direto a ele.

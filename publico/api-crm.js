@@ -533,6 +533,14 @@
     if (caminho === '/cancelamento/condicoes') return pedir('GET', caminho, null, token);
     // R3c (19/11/2026): a multa em reais, só depois de ele escolher "Quero cancelar".
     if (caminho === '/cancelamento/conta') return pedir('GET', caminho, null, token);
+    // Autoatendimento do cancelamento (21/12/2026): a conta completa, o andamento e a escolha da forma.
+    if (caminho === '/cancelamento/conta-completa' || caminho === '/cancelamento/andamento') return pedir('GET', caminho, null, token);
+    // Fluxo N (21/12/2026): a tela em que ele está no caminho do cancelamento e o "Quero manter" no meio.
+    if (caminho === '/cancelamento/rascunho') return pedir(metodo === 'POST' ? 'POST' : 'GET', caminho, metodo === 'POST' ? corpo || {} : null, token);
+    if (caminho === '/cancelamento/rascunho/desistir' && metodo === 'POST') return pedir('POST', caminho, {}, token);
+    if (/^\/solicitacoes\/[\w-]+\/cancelamento\/(forma|outra-forma)$/.test(caminho) && metodo === 'POST') {
+      return pedir('POST', caminho, corpo || {}, token);
+    }
     // Dia do vencimento (14/12/2026; aditivo 21/12/2026): situação, prévia e o pedido.
     // O POST de `/vencimento` gera o aditivo; as datas só mudam depois que ele assina.
     if (caminho === '/vencimento') return pedir(metodo === 'POST' ? 'POST' : 'GET', caminho, corpo || null, token);
