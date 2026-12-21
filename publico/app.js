@@ -1066,6 +1066,11 @@ function abaFinanceiro() {
           <span class="ico">${ICONES.antecipar}</span>
           <span><strong>Antecipar ou quitar</strong><span class="desc">Boleto único na hora</span></span>
         </button>` : ''}
+      ${temRecurso('trocaVencimento') && !adesaoCancelada() ? `
+        <button class="acao-financeira" id="trocar-vencimento">
+          <span class="ico">${ICONES.calendario}</span>
+          <span><strong>Mudar o dia do vencimento</strong><span class="desc">Escolha o dia do mês que combina com você</span></span>
+        </button>` : ''}
       <button class="acao-financeira" id="ver-extrato">
         <span class="ico">${ICONES.extrato}</span>
         <span><strong>Extrato e comprovantes</strong><span class="desc">O que você pagou e o que anexou</span></span>
@@ -1108,9 +1113,216 @@ function abaFinanceiro() {
   app.querySelectorAll('[data-visao]').forEach((b) => b.addEventListener('click', () => { guardarVisao(b.dataset.visao); abaFinanceiro(); }));
   app.querySelector('#antecipar')?.addEventListener('click', simulacaoAntecipacao);
   app.querySelector('#negociar')?.addEventListener('click', formularioNegociacao);
+  app.querySelector('#trocar-vencimento')?.addEventListener('click', telaTrocarVencimento);
   app.querySelector('#ver-extrato')?.addEventListener('click', telaExtrato);
   app.querySelector('#informe-ir')?.addEventListener('click', telaInformeIr);
   ligarBoletos();
+}
+
+// ---------- mudar o dia do vencimento ---------------------------------------
+/**
+ * TROCA DO DIA DO VENCIMENTO (14/12/2026).
+ *
+ * Nasceu do pedido SOL-2026-0041 ("quero alterar o vencimento das parcelas do
+ * dia 10 para o dia 29"), que caiu em "Outro assunto" por não ter onde
+ * encaixar.
+ *
+ * Quem decide é o servidor, sempre: quais dias oferecer, se este formando pode,
+ * e o que cada parcela passa a ter. A tela não recalcula nada — se ela chutasse
+ * as datas, a prévia e o resultado discordariam no primeiro feriado.
+ *
+ * Trocar o dia NÃO cancela boleto e NÃO cria boleto novo: as cobranças que
+ * ainda não foram emitidas mudam de data na operadora. Por isso o valor não
+ * muda e não entra taxa nenhuma.
+ */
+async function telaTrocarVencimento() {
+  if (adesaoCancelada()) return avisar(MSG_SEM_COMPRA);
+  const emitidas = (estado.financeiro?.boletos || [])
+    .filter((b) => !b.unico && ['em_aberto', 'em_atraso'].includes(b.status));
+  if (!emitidas.length) return escolherDiaVencimento();
+  perguntarSeJaPagou(emitidas, {
+    naoPagou: escolherDiaVencimento,
+    // A troca não mexe em boleto já emitido: quem pagou um que ainda ia vencer
+    // segue adiante. Com vencida no meio, espera o banco confirmar, porque o
+    // servidor não troca o dia de quem tem parcela vencida.
+    jaPagou: emitidas.some((b) => b.status === 'em_atraso') ? null : escolherDiaVencimento,
+  });
+}
+
+async function escolherDiaVencimento() {
+  abrirFolha('<div class="vazio">Conferindo as suas parcelas…</div>');
+  let s;
+  try {
+    s = await chamar('/vencimento');
+  } catch (err) {
+    return abrirFolha(`<h2>Mudar o dia do <em>vencimento</em></h2>
+      <div class="faixa alerta"><div>${escapar(motivoDoErroDaTroca(err))}</div></div>
+      <div class="acoes"><button class="botao fantasma" data-fechar-folha>Fechar</button></div>`);
+  }
+
+  // Não pode: diz o motivo exato e o caminho de saída — nunca "não é possível".
+  if (!s.pode) {
+    const vencida = estado.financeiro?.boletos?.find((b) => b.status === 'em_atraso');
+    return abrirFolha(`
+      <h2>Mudar o dia do <em>vencimento</em></h2>
+      <div class="faixa alerta"><div>${escapar(s.bloqueio?.mensagem || 'Não dá para trocar o dia agora.')}</div></div>
+      <div class="acoes ${vencida ? 'dupla' : ''}">
+        ${vencida ? `<button class="botao" data-boleto="${escapar(vencida.id)}">Ver a parcela vencida</button>` : ''}
+        <button class="botao fantasma" data-fechar-folha>Fechar</button>
+      </div>`, (el) => {
+      el.querySelectorAll('[data-boleto]').forEach((b) => b.addEventListener('click', () => {
+        abrirBoleto(b.dataset.boleto);
+      }));
+    });
+  }
+
+  // H (21/12/2026): já pediu e falta assinar? Mostra o aditivo aberto antes da grade.
+  if (s.aguardando && !s._escolherOutro) {
+    const a = s.aguardando;
+    return abrirFolha(`
+      <h2>Falta <em>assinar</em></h2>
+      <div class="sub">Você pediu para as suas parcelas vencerem <b>todo dia ${a.diaNovo}</b>. Para valer, assine o aditivo
+      ${a.assinarAte ? `até <b>${dataCurta(a.assinarAte)}</b>` : ''}. Até lá, nada muda nas suas parcelas.</div>
+      <div class="acoes dupla">
+        ${a.url ? `<a class="botao" href="${escapar(a.url)}" target="_blank" rel="noopener">Assinar o aditivo</a>` : ''}
+        <button class="botao secundario" id="outro-dia">Escolher outro dia</button>
+      </div>
+      <div class="acoes"><button class="botao fantasma" data-fechar-folha>Fechar</button></div>
+      <p class="rodape-nota">O link também está no seu e-mail e em "Para assinar", no início. Escolher outro dia troca este aditivo por um novo.</p>
+    `, (el) => {
+      el.querySelector('#outro-dia')?.addEventListener('click', () => { s._escolherOutro = true; escolherDiaDaGrade(s); });
+    });
+  }
+  return escolherDiaDaGrade(s);
+}
+
+/** A grade dos dias 1 a 31 (separada para o "Escolher outro dia" do aditivo aberto). */
+function escolherDiaDaGrade(s) {
+  const dias = s.diasOferecidos || [];
+  abrirFolha(`
+    <h2>Mudar o dia do <em>vencimento</em></h2>
+    <div class="sub">
+      ${s.diaAtual ? `Hoje as suas parcelas vencem <b>todo dia ${s.diaAtual}</b>. ` : ''}
+      Escolha o dia do mês que combina com você. O valor das parcelas não muda, e as próximas — inclusive
+      as que ainda não têm boleto — já nascem no dia novo.
+    </div>
+    ${s.proxima && s.proxima.emitida ? `
+      <div class="faixa ouro"><div>O boleto da parcela de <b>${dataCurta(s.proxima.vencimento)}</b> já foi emitido e está
+      com você. A troca começa a valer na parcela seguinte.</div></div>` : ''}
+    ${s.taxa > 0 ? `<div class="faixa alerta"><div>O seu contrato prevê uma taxa de <b>${brl(s.taxa)}</b> pela
+      reprogramação, somada à primeira parcela que muda de data. Ela aparece no resumo antes de você confirmar.</div></div>` : ''}
+    <div class="grade-dias">
+      ${dias.map((d) => `<button class="dia-venc ${d === s.diaAtual ? 'atual' : ''}" data-dia="${d}" ${d === s.diaAtual ? 'disabled' : ''}>${d}</button>`).join('')}
+    </div>
+    <p class="rodape-nota">Nos meses que não têm o dia escolhido (29, 30 ou 31), a parcela vence no último dia do mês — em fevereiro, no dia 28.</p>
+    <p class="rodape-nota">A troca é feita por um aditivo ao seu contrato: depois de escolher, você assina pelo celular e as datas mudam na hora.</p>
+    <div class="acoes"><button class="botao fantasma" data-fechar-folha>Fechar</button></div>
+  `, (el) => {
+    el.querySelectorAll('[data-dia]').forEach((b) => b.addEventListener('click', () => previaTrocaVencimento(Number(b.dataset.dia), s)));
+  });
+}
+
+/**
+ * O porquê de a troca não ter dado certo, numa frase (Dani, 21/12/2026: nunca um
+ * "não foi possível" sem motivo). Com resposta do servidor, a frase dele, que já
+ * traduz a Vindi. Sem resposta, é a conexão.
+ */
+function motivoDoErroDaTroca(err) {
+  return err?.corpo?.message || err?.detalhe || (err?.status ? err?.message : null)
+    || 'Não conseguimos falar com o servidor agora. Confira a sua internet e tente de novo.';
+}
+
+/** A prévia: parcela por parcela, a data de antes e a de depois. Vem do servidor. */
+async function previaTrocaVencimento(dia, situacao) {
+  abrirFolha('<div class="vazio">Calculando as datas novas…</div>');
+  let p;
+  try {
+    p = await chamar('/vencimento/simular', { method: 'POST', body: JSON.stringify({ dia }) });
+  } catch (err) {
+    return abrirFolha(`
+      <h2>Mudar o dia do <em>vencimento</em></h2>
+      <div class="faixa alerta"><div>${escapar(motivoDoErroDaTroca(err))}</div></div>
+      <div class="acoes dupla">
+        <button class="botao secundario" id="voltar-dias">Escolher outro dia</button>
+        <button class="botao fantasma" data-fechar-folha>Fechar</button>
+      </div>`, (el) => {
+      el.querySelector('#voltar-dias')?.addEventListener('click', telaTrocarVencimento);
+    });
+  }
+
+  const linhas = (p.mudancas || []).map((m) => `
+    <div class="dado">
+      <span>${m.numero ? `Parcela ${m.numero}` : 'Parcela'}</span>
+      <b>${dataCurta(m.de)} → ${dataCurta(m.para)}</b>
+    </div>`).join('');
+
+  abrirFolha(`
+    <h2>Confirmar o dia <em>${dia}</em></h2>
+    <div class="sub">${p.primeira
+      ? `A sua próxima parcela passa de <b>${dataCurta(p.primeira.de)}</b> para <b>${dataCurta(p.primeira.para)}</b>.`
+      : ''} ${p.mudancas.length === 1 ? 'Uma parcela muda de data.' : `${p.mudancas.length} parcelas mudam de data.`}</div>
+
+    <div class="cartao resumo-compra">${linhas}</div>
+    <div class="faixa info"><div>Para valer, você assina um <b>aditivo</b> ao seu contrato com estas datas. As parcelas só mudam depois da assinatura.</div></div>
+
+    ${p.taxa > 0 ? `<div class="faixa alerta"><div>Taxa de reprogramação prevista no contrato: <b>${brl(p.taxa)}</b>, somada à parcela de <b>${dataCurta(p.primeira?.para)}</b>.</div></div>` : ''}
+    ${p.aproximacao ? `
+      <div class="faixa ouro"><div>Com a troca, a cobrança de <b>${dataCurta(p.aproximacao.de)}</b> e a de
+      <b>${dataCurta(p.aproximacao.para)}</b> ficam a ${p.aproximacao.dias} dia${p.aproximacao.dias === 1 ? '' : 's'} uma da outra.
+      Isso acontece uma vez só — depois o ritmo volta a ser mensal.</div></div>` : ''}
+    ${(p.explicacoes || []).filter((f) => !f.startsWith('Atenção:') && !f.startsWith('O seu contrato prevê')).map((f) => `<p class="rodape-nota">${escapar(f)}</p>`).join('')}
+
+    <div class="acoes dupla">
+      <button class="botao" id="confirmar-venc">${p.precisaAprovacao ? 'Enviar para a equipe' : 'Continuar para assinar'}</button>
+      <button class="botao fantasma" id="voltar-dias">Escolher outro dia</button>
+    </div>
+  `, (el) => {
+    el.querySelector('#voltar-dias')?.addEventListener('click', telaTrocarVencimento);
+    el.querySelector('#confirmar-venc')?.addEventListener('click', () => aplicarTrocaVencimento(dia, el.querySelector('#confirmar-venc'), situacao));
+  });
+}
+
+/** Executa. O botão trava no clique: duas chamadas mexeriam duas vezes nas mesmas cobranças. */
+async function aplicarTrocaVencimento(dia, botao, situacao) {
+  if (botao) { botao.disabled = true; botao.textContent = 'Preparando o aditivo…'; }
+  let r;
+  try {
+    r = await chamar('/vencimento', { method: 'POST', body: JSON.stringify({ dia }) });
+  } catch (err) {
+    // Sempre o PORQUÊ (Dani, 21/12/2026): a frase vem do servidor, que traduz o erro
+    // da Vindi. Sem resposta dele, é a conexão — e isso também se diz.
+    return abrirFolha(`
+      <h2>Não deu para preparar a <em>troca</em></h2>
+      <div class="faixa alerta"><div>${escapar(motivoDoErroDaTroca(err))}</div></div>
+      <div class="acoes dupla">
+        <button class="botao" id="tentar-de-novo">Tentar de novo</button>
+        <button class="botao secundario" id="pedir-ajuda">Preciso de ajuda</button>
+      </div>
+      <div class="acoes"><button class="botao fantasma" data-fechar-folha>Fechar</button></div>`, (el) => {
+      el.querySelector('#tentar-de-novo').addEventListener('click', () => previaTrocaVencimento(dia, situacao));
+      el.querySelector('#pedir-ajuda').addEventListener('click', () => telaAjuda());
+    });
+  }
+
+  // H (21/12/2026): nada mudou ainda — falta assinar. O "Para assinar" do início
+  // passa a mostrar o aditivo; as datas mudam quando ele assinar.
+  if (typeof carregarParaAssinar === 'function') carregarParaAssinar();
+  abrirFolha(`
+    <h2>Falta só <em>assinar</em></h2>
+    <div class="sub">Preparamos o aditivo com as suas parcelas no <b>dia ${dia}</b>. Assine até
+    <b>${dataCurta(r.assinarAte)}</b> e as datas mudam na hora. Se não assinar até lá, nada muda.</div>
+    <div class="dados">
+      ${(r.mudancas || []).map((m) => `
+        <div class="dado"><span>${m.numero ? `Parcela ${m.numero}` : 'Parcela'}</span><b>${dataCurta(m.de)} → ${dataCurta(m.para)}</b></div>`).join('')}
+    </div>
+    ${r.taxa > 0 ? `<div class="faixa alerta"><div>A taxa de reprogramação de <b>${brl(r.taxa)}</b> entra somada à primeira parcela com a data nova.</div></div>` : ''}
+    ${r.substituiu ? '<div class="faixa ouro"><div>O aditivo que você tinha pedido antes deixou de valer: vale este.</div></div>' : ''}
+    <div class="acoes ${r.url ? 'dupla' : ''}">
+      ${r.url ? `<a class="botao" href="${escapar(r.url)}" target="_blank" rel="noopener">Assinar agora</a>` : ''}
+      <button class="botao ${r.url ? 'fantasma' : ''}" data-fechar-folha>${r.url ? 'Depois' : 'Fechar'}</button>
+    </div>
+    <p class="rodape-nota">${r.emailEnviado ? 'Mandamos o link também para o e-mail cadastrado no seu contrato. ' : ''}Ele fica em "Para assinar", no início, até ${dataCurta(r.assinarAte)}.</p>
+  `);
 }
 
 // ---------- antecipar / quitar ----------------------------------------------
@@ -3353,8 +3565,8 @@ function lerDadosBancarios(el) {
 
 // ---------- "você já pagou este boleto?" -------------------------------------
 /**
- * Antes de nascer um segundo boleto: 2ª via ou boleto único (decisão da Dani,
- * 18/12/2026).
+ * Antes de nascer um segundo boleto (2ª via, boleto único) ou de trocar o dia
+ * do vencimento (decisão da Dani, 18/12/2026).
  *
  * O banco leva até 3 dias úteis para confirmar um pagamento, e nesse meio tempo
  * a parcela aparece aqui como vencida. A Kerolin (7502) pagou em 14/12, viu a

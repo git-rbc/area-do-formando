@@ -533,6 +533,10 @@
     if (caminho === '/cancelamento/condicoes') return pedir('GET', caminho, null, token);
     // R3c (19/11/2026): a multa em reais, só depois de ele escolher "Quero cancelar".
     if (caminho === '/cancelamento/conta') return pedir('GET', caminho, null, token);
+    // Dia do vencimento (14/12/2026; aditivo 21/12/2026): situação, prévia e o pedido.
+    // O POST de `/vencimento` gera o aditivo; as datas só mudam depois que ele assina.
+    if (caminho === '/vencimento') return pedir(metodo === 'POST' ? 'POST' : 'GET', caminho, corpo || null, token);
+    if (caminho === '/vencimento/simular') return pedir('POST', caminho, corpo || {}, token);
     // A10: o pedido aberto do formando (um pedido por vez).
     if (caminho === '/solicitacoes/aberto') return pedir('GET', caminho, null, token);
     // A11: mudar o assunto do pedido aberto (pode ir com anexo, como a abertura).
@@ -797,6 +801,8 @@
     // operadora, e a da turma de simulação não tem documento — só a linha.
     pdfDoBoleto: false,
     segundaVia: true,
+    // Troca do dia do vencimento: no ar desde 21/12/2026 (back PR #1011, mig 1487 e 1530).
+    trocaVencimento: true,
     boletoUnico: true,
     encargos: true,
     editarContato: true,

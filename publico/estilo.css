@@ -1527,3 +1527,20 @@ button, .item, summary { -webkit-tap-highlight-color: rgba(123, 78, 194, .15); }
 .texto-resposta { margin: 8px 0 14px; }
 .desistir-pedido { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
 .desistir-pedido > .faixa, .desistir-pedido > .acoes { flex-basis: 100%; }
+
+/* ---------- mudar o dia do vencimento (14/12/2026) -------------------------
+   A grade dos dias do mês. Quadrada de propósito: a pessoa reconhece um
+   calendário e acha o dia pelo lugar, não pela leitura. O dia que já vale fica
+   marcado e desabilitado — escolher o que já é não é escolha. Os tokens são os
+   mesmos dos filtros, para a grade pertencer à tela e não parecer colada. */
+.grade-dias { display: grid; grid-template-columns: repeat(7, 1fr); gap: 7px; margin: 16px 0 6px; }
+.dia-venc {
+  aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--linha); border-radius: var(--raio); background: var(--superficie);
+  color: var(--texto); font-family: var(--sans); font-size: 15px; font-weight: 600; cursor: pointer;
+  transition: border-color .15s, background .15s, transform .1s;
+}
+.dia-venc:hover:not(:disabled) { border-color: var(--violet-soft); background: var(--superficie-2); transform: translateY(-1px); }
+.dia-venc:disabled { cursor: default; }
+.dia-venc.atual { border-color: var(--violet); color: #fff; background: var(--violet); }
+@media (max-width: 380px) { .grade-dias { gap: 5px; } .dia-venc { font-size: 14px; } }
