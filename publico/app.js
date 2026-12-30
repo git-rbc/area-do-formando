@@ -1070,6 +1070,8 @@ function abaFinanceiro() {
         </div>` : ''}
     </div>
 
+    <div id="acordo-proposto"></div>
+
     ${atrasadas.length ? `
       <div class="faixa alerta">
         <div>
@@ -1149,6 +1151,67 @@ function abaFinanceiro() {
   app.querySelector('#ver-extrato')?.addEventListener('click', telaExtrato);
   app.querySelector('#informe-ir')?.addEventListener('click', telaInformeIr);
   ligarBoletos();
+  carregarAcordoProposto();
+}
+
+// ---------- acordo proposto pela equipe (21/12/2026) -------------------------
+/**
+ * ACORDO (B6 da renegociação). A equipe monta a proposta no CRM; aqui o
+ * formando vê o que entra, o que paga e quando, e aceita. Aceitar emite os
+ * boletos do acordo na hora e cancela as parcelas que entraram nele — por isso
+ * a confirmação diz isso com todas as letras antes. Roda DEPOIS da tela: se
+ * falhar, nada aparece e o resto do Financeiro segue de pé.
+ */
+async function carregarAcordoProposto() {
+  const caixa = app.querySelector('#acordo-proposto');
+  if (!caixa || !temRecurso('acordo') || adesaoCancelada()) return;
+  let r = null;
+  try { r = await chamar('/acordo'); } catch { return; }
+  const a = r?.acordo;
+  if (!a || !app.contains(caixa)) return;
+  const n = a.plano?.boletos?.length || 1;
+  caixa.innerHTML = `
+    <div class="atencao" style="margin-bottom:14px">
+      <div class="atencao-topo"><span class="kicker traco">Proposta de acordo da equipe</span></div>
+      <div class="faixa ouro" style="margin:6px 0">
+        <div>
+          ${(a.resumo || []).map((l) => `<div>${escapar(l)}</div>`).join('')}
+          ${a.aceitarAte ? `<div style="margin-top:6px">Aceite até <b>${dataCurta(a.aceitarAte)}</b>. Até lá, nada muda nas suas parcelas.</div>` : ''}
+        </div>
+      </div>
+      <div class="acoes"><button class="botao" id="aceitar-acordo">Aceitar o acordo</button></div>
+    </div>`;
+  caixa.querySelector('#aceitar-acordo').addEventListener('click', () => confirmarAcordo(a, n));
+}
+
+function confirmarAcordo(a, n) {
+  abrirFolha(`
+    <h2>Aceitar o <em>acordo</em></h2>
+    <div class="sub">${(a.resumo || []).map((l) => escapar(l)).join('<br>')}</div>
+    <div class="faixa alerta"><div>Ao aceitar, ${n === 1 ? 'o boleto do acordo é gerado' : `os ${n} boletos do acordo são gerados`} agora e as parcelas
+    que entraram nele são canceladas: depois disso, pague só ${n === 1 ? 'o boleto' : 'os boletos'} do acordo.</div></div>
+    <div class="acoes dupla">
+      <button class="botao" id="sim-acordo">Aceitar e gerar ${n === 1 ? 'o boleto' : 'os boletos'}</button>
+      <button class="botao fantasma" data-fechar-folha>Agora não</button>
+    </div>`, (el) => {
+    el.querySelector('#sim-acordo').addEventListener('click', async (ev) => {
+      const b = ev.currentTarget;
+      b.disabled = true; b.textContent = 'Gerando…';
+      try {
+        await chamar(`/acordo/${encodeURIComponent(a.id)}/aceitar`, { method: 'POST', body: '{}' });
+        estado.financeiro = await chamar('/financeiro').catch(() => estado.financeiro);
+        abrirFolha(`<h2>Acordo <em>feito</em></h2>
+          <div class="sub">${n === 1 ? 'O boleto do acordo já está' : 'Os boletos do acordo já estão'} no seu Financeiro e também vão por e-mail.
+          As parcelas que entraram no acordo foram canceladas.</div>
+          <div class="acoes"><button class="botao" data-fechar-folha>Ver o Financeiro</button></div>`);
+        abaFinanceiro();
+      } catch (err) {
+        abrirFolha(`<h2>Não deu para <em>aceitar</em></h2>
+          <div class="faixa alerta"><div>${escapar(motivoDoErroDaTroca(err))}</div></div>
+          <div class="acoes"><button class="botao fantasma" data-fechar-folha>Fechar</button></div>`);
+      }
+    });
+  });
 }
 
 // ---------- mudar o dia do vencimento ---------------------------------------

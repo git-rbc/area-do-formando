@@ -545,6 +545,9 @@
     // O POST de `/vencimento` gera o aditivo; as datas só mudam depois que ele assina.
     if (caminho === '/vencimento') return pedir(metodo === 'POST' ? 'POST' : 'GET', caminho, corpo || null, token);
     if (caminho === '/vencimento/simular') return pedir('POST', caminho, corpo || {}, token);
+    // Acordo (21/12/2026, B6 da renegociação): a proposta da equipe e o "Aceitar" (que emite os boletos).
+    if (caminho === '/acordo') return pedir('GET', caminho, null, token);
+    if (/^\/acordo\/[\w-]+\/aceitar$/.test(caminho) && metodo === 'POST') return pedir('POST', caminho, {}, token);
     // A10: o pedido aberto do formando (um pedido por vez).
     if (caminho === '/solicitacoes/aberto') return pedir('GET', caminho, null, token);
     // A11: mudar o assunto do pedido aberto (pode ir com anexo, como a abertura).
@@ -811,6 +814,8 @@
     segundaVia: true,
     // Troca do dia do vencimento: no ar desde 21/12/2026 (back PR #1011, mig 1487 e 1530).
     trocaVencimento: true,
+    // Acordo proposto pela equipe (21/12/2026): ligado em 30/12/2026 (back no ar desde 22/12).
+    acordo: true,
     boletoUnico: true,
     encargos: true,
     editarContato: true,
